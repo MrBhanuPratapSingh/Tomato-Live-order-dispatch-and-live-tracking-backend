@@ -2,34 +2,39 @@
 
 ## Overview
 
-Tomato Live is designed as a **modular monolith** rather than separate microservices. A single deployable Spring Boot backend keeps local development, testing, refactoring, and transactions simple while organizing future domains into isolated modules under `com.tomatolive.modules.*`.
+Tomato Live is implemented as a **single-instance modular monolith** using Java 17 and Spring Boot 3.4, paired with a React 19 + Vite frontend. Domains are isolated under `com.tomatolive.modules.*` while sharing transactional boundaries, security, and infrastructure wiring.
 
-## High-Level Diagram
+## High-Level Architecture Diagram
 
 ```mermaid
 flowchart LR
-    UI["React + Vite Frontend<br/>(Port 5173)"] -->|Axios HTTP| API["Spring Boot Backend<br/>Modular Monolith (Port 8080)"]
+    UI["React 19 + Vite Frontend<br/>(Router, Leaflet, Axios)"]
+    UI -->|REST + Bearer JWT| API["Spring Boot 3.4 Backend<br/>Modular Monolith"]
+    UI -->|SSE via fetch + ReadableStream<br/>Bearer JWT| SSE["OrderTrackingController<br/>OrderTrackingHub (in-memory)"]
+    PAY["Payment Provider"] -->|POST /api/payments/webhook<br/>X-Signature HMAC-SHA256| API
+    LLM["Optional External LLM<br/>(disabled by default)"] -.->|RestClient, sanitized facts| SUP["Support Module"]
 
     subgraph Backend["backend/ (com.tomatolive)"]
-        CFG["config/<br/>Security, CORS, OpenAPI,<br/>Redis, RabbitMQ"]
-        COMMON["common/<br/>HealthController & DTOs"]
-        MOD["modules/<br/>(Phase 2+ domain modules)"]
+        SEC["security/ + SecurityConfig<br/>Stateless JWT & RBAC"]
+        MOD["modules/: auth, order, rider,<br/>restaurant, dispatch, tracking,<br/>payment, support, eval (conditional)"]
+        SSE
+        SUP
     end
 
-    API --> PG[("PostgreSQL 16 + PostGIS<br/>(Port 5432)")]
-    API --> REDIS[("Redis 7<br/>(Port 6379)")]
-    API --> MQ[("RabbitMQ 3.13<br/>AMQP 5672 / UI 15672")]
+    API --> PG[("PostgreSQL 16 + PostGIS<br/>Flyway V1–V6")]
+    API --> REDIS[("Redis 7<br/>GEO + 60s last-seen TTL")]
+    API --> MQ[("RabbitMQ 3.13<br/>dispatch exchange + DLQ")]
 ```
 
-## Component Responsibilities (Phase 1)
+## Component Responsibilities
 
-| Component | Technology | Responsibility in Phase 1 |
+| Component | Technology | Responsibility |
 | --- | --- | --- |
-| `frontend/` | React 19, Vite 6, Tailwind CSS 4, React Router 7, Axios | App shell, routing, environment-based API client, honest live connectivity check to `/api/health`. |
-| `backend/` | Java 17, Spring Boot 3.4, Maven | Modular monolith entrypoint, security baseline, CORS, OpenAPI/Swagger UI (`/docs`), infrastructure wiring, `/api/health` and `/actuator/health`. |
-| PostgreSQL + PostGIS | `postgis/postgis:16-3.4` | Primary relational database with geospatial extension ready for future location queries (`hibernate-spatial` included). |
-| Redis | `redis:7-alpine` | In-memory store configured via `RedisTemplate<String, Object>` (JSON serialization) for future caching and live state. |
-| RabbitMQ | `rabbitmq:3.13-management-alpine` | Message broker configured with `Jackson2JsonMessageConverter` and management UI for future async event workflows. |
+| `frontend/` | React 19, Vite 6, Tailwind CSS 4, React Router 7, Leaflet 1.9 / React Leaflet 5, Axios, Vitest | Auth context (`/login`), order tracking lookup (`/`), live SSE + map tracking page (`/orders/:orderId/track`). |
+| `backend/` | Java 17, Spring Boot 3.4.5, Maven | Stateless REST API, SSE streaming, Flyway migrations, Spring Security JWT, RabbitMQ consumer, schedulers, OpenAPI (`/docs`). |
+| PostgreSQL + PostGIS | `postgis/postgis:16-3.4` | Source of truth for users, orders, idempotency keys, rider capacity, dispatch offers, restaurant coordinates, and payment webhook events. |
+| Redis | `redis:7-alpine` | Live rider coordinates (`GEO`) and 60-second online presence TTL via `StringRedisTemplate` (plus configured `RedisTemplate<String, Object>`). |
+| RabbitMQ | `rabbitmq:3.13-management-alpine` | Asynchronous `OrderReadyEvent` dispatch queue with dead-letter exchange (`DLX`) and queue (`DLQ`). |
 
 ## Backend Package Structure
 
@@ -37,44 +42,206 @@ flowchart LR
 backend/src/main/java/com/tomatolive/
 ├── TomatoLiveApplication.java
 ├── config/
-│   ├── CorsConfig.java        # Origins loaded from CORS_ALLOWED_ORIGINS
-│   ├── OpenApiConfig.java     # OpenAPI metadata; Swagger UI served at /docs
-│   ├── RabbitMqConfig.java    # JSON message converter & RabbitTemplate
-│   ├── RedisConfig.java       # RedisTemplate with String keys & JSON values
-│   └── SecurityConfig.java    # Stateless security; permits health & docs only
+│   ├── CorsConfig.java               # Origins loaded from CORS_ALLOWED_ORIGINS
+│   ├── OpenApiConfig.java            # OpenAPI metadata; Swagger UI served at /docs
+│   ├── RabbitMqConfig.java           # Dispatch exchange, queue, DLX/DLQ, JSON converter
+│   ├── RedisConfig.java              # RedisTemplate configuration
+│   └── SecurityConfig.java           # Stateless JWT, RBAC, ASYNC dispatch, webhook, conditional eval
 ├── common/
-│   ├── controller/
-│   │   └── HealthController.java  # GET /api/health
-│   └── dto/
-│       └── HealthResponse.java
-└── modules/                   # Reserved for Phase 2+ domain modules
+│   ├── controller/HealthController.java
+│   ├── dto/                          # HealthResponse, ApiErrorResponse
+│   └── exception/GlobalExceptionHandler.java
+├── security/
+│   ├── JwtService.java               # HS256 JWT generation & validation (≥32-byte secret)
+│   ├── JwtAuthenticationFilter.java  # Bearer header filter
+│   ├── CustomUserDetails.java
+│   ├── CustomUserDetailsService.java
+│   └── controller/JwtTestController.java  # Internal security-test route (/api/test/protected)
+└── modules/
+    ├── auth/                         # Registration, login, PasswordService (BCrypt)
+    ├── order/                        # Order lifecycle, idempotency keys, optimistic locking
+    ├── rider/                        # Redis GEO updates, single-location & read-only nearby queries
+    ├── restaurant/                   # Restaurant pickup coordinates
+    ├── dispatch/                     # RabbitMQ listener, offers, capacity locking, expiry scheduler
+    ├── tracking/                     # Events, ETA calculator, SSE hub, listeners, scheduler, controller
+    ├── payment/                      # HMAC verifier, webhook event ledger, webhook service/controller
+    ├── support/                      # Read-only tools, DelayReasonClassifier, deterministic + LLM generators
+    └── eval/                         # Conditional POST /api/eval/actors (EVAL_ENABLED=true only)
 ```
 
-## Security Baseline (Phase 1)
+## Database Schema & Relationships (Flyway V1–V6)
 
-- Sessions are **stateless** (`SessionCreationPolicy.STATELESS`).
-- CSRF, HTTP Basic, and form login are disabled in preparation for API authentication.
-- Public routes in Phase 1:
-  - `/api/health`
-  - `/actuator/health` and `/actuator/health/**`
+| Migration | Schema Changes |
+| --- | --- |
+| `V1__create_app_users_table.sql` | `app_users` (`UNIQUE email`, `role`, BCrypt `password`) |
+| `V2__create_orders_table.sql` | `orders` (`customer_id`, `restaurant_id`, `status`, `@Version`, delivery coords) |
+| `V3__create_order_idempotency_keys_table.sql` | `order_idempotency_keys` (`UNIQUE (customer_id, idempotency_key)`) |
+| `V4__create_dispatch_tables.sql` | Adds `orders.assigned_rider_id`; creates `rider_dispatch_profiles` and `rider_offers` with partial unique indexes and capacity `CHECK` constraint |
+| `V5__create_restaurant_locations_table.sql` | `restaurant_locations` (`restaurant_id` PK/FK, `latitude`, `longitude`) |
+| `V6__add_payment_status_and_webhook_events.sql` | Adds `orders.payment_status` (`PENDING`/`PAID` default `PENDING`); creates `payment_webhook_events` (`UNIQUE event_id`, status `CHECK`, indexes) |
+
+```mermaid
+erDiagram
+    app_users ||--o{ orders : "customer_id"
+    app_users ||--o{ orders : "restaurant_id"
+    app_users ||--o{ orders : "assigned_rider_id"
+    app_users ||--o{ order_idempotency_keys : "customer_id"
+    orders ||--o| order_idempotency_keys : "order_id"
+    app_users ||--o| rider_dispatch_profiles : "rider_id"
+    orders ||--o{ rider_offers : "order_id"
+    app_users ||--o{ rider_offers : "rider_id"
+    app_users ||--o| restaurant_locations : "restaurant_id"
+    orders ||--o{ payment_webhook_events : "order_id"
+```
+
+## Authentication & Authorization Boundaries
+
+- **Stateless sessions** (`SessionCreationPolicy.STATELESS`); CSRF, HTTP Basic, and form login are disabled.
+- Missing or invalid JWTs return **`401 Unauthorized`** via `HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)`.
+- Public routes:
+  - `/api/auth/register`, `/api/auth/login`
+  - `/api/health`, `/actuator/health`, `/actuator/health/**`
   - `/docs`, `/docs/**`, `/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs/**`
-- All other routes require authentication by default (returning `403` until authentication is implemented).
-- Credentials are never hardcoded; `.env` is gitignored and loaded via `spring.config.import` (backend) and Docker Compose variable substitution.
+  - `POST /api/payments/webhook` — unauthenticated at Spring Security layer, **mandatorily** authenticated by HMAC-SHA256 `X-Signature` verification before parsing.
+  - `POST /api/eval/actors` — permitted **only** when `app.eval.enabled=true` (`EVAL_ENABLED=true`). Never wildcarded to `/api/eval/**`.
+- Internal async dispatch rule: `.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()` allows Servlet async completion dispatches after the initial `REQUEST` dispatch for `GET /api/orders/{id}/track` has already passed authentication and ownership authorization. External `REQUEST` dispatches remain strictly protected.
+- Role-based route rules:
+  - `POST /api/orders` → `CUSTOMER`
+  - `GET /api/orders/*/track` → `CUSTOMER` (owning) or `ADMIN`
+  - `POST /api/support/ask` → `CUSTOMER` (own/latest order) or `ADMIN` (explicit `orderId` required)
+  - `POST /api/orders/*/status` → `RESTAURANT` (owning) or `RIDER` (assigned)
+  - `POST /api/orders/*/dispatch` → `RESTAURANT` (owning) or `ADMIN`
+  - `POST /api/riders/*/location`, `GET /api/riders/*/offers`, `POST /api/riders/*/offers/*/accept`, `POST /api/riders/*/offers/*/reject` → `RIDER` (own ID only)
+  - `PUT /api/restaurants/*/location` → `RESTAURANT` (own ID only)
+  - All other routes → `authenticated()`
 
-## Scope Boundary
+## Core Workflows
 
-### Included in Phase 1
-- Project folder structure and documentation
-- Docker Compose infrastructure (PostgreSQL/PostGIS, Redis, RabbitMQ)
-- Spring Boot Maven backend with infrastructure configuration, Swagger UI at `/docs`, and health check
-- React + Vite frontend with Tailwind CSS, React Router, Axios, and env-based backend URL
+### 1. Payment Webhook Verification & Acceptance (M6)
 
-### Intentionally Deferred to Later Phases
-- User authentication and JWT
-- Orders and menu management
-- Payments
-- Rider dispatch and geospatial matching
-- Live rider tracking / WebSockets
-- AI features
-- Database migrations (Flyway/Liquibase) and domain entities
-- Domain RabbitMQ exchanges, queues, and consumers
+```mermaid
+sequenceDiagram
+    participant P as Payment Provider
+    participant C as PaymentWebhookController
+    participant V as SignatureVerifier
+    participant S as PaymentWebhookServiceImpl
+    participant DB as PostgreSQL
+    participant E as TrackingEventListener (AFTER_COMMIT)
+
+    P->>C: POST /api/payments/webhook (raw byte[], X-Signature)
+    C->>V: verify(rawBody, X-Signature)
+    Note over V: Fail closed if secret blank<br/>Check t within ±tolerance<br/>HMAC-SHA256(secret, "<t>.<rawBody>")<br/>MessageDigest.isEqual
+    V-->>C: Valid (or 401)
+    C->>S: processWebhook(rawBody)
+    S->>DB: Insert payment_webhook_events (UNIQUE event_id)
+    S->>DB: SELECT order FOR UPDATE
+    S->>S: Compare amount (BigDecimal.compareTo)
+    S->>DB: Set payment_status=PAID, status=ACCEPTED, mark PROCESSED
+    S->>E: Publish OrderStatusChangedEvent (inside tx)
+    DB-->>E: Delivered strictly AFTER_COMMIT to SSE hub
+```
+
+- Unsupported signed event types are persisted as `IGNORED`.
+- Sequential and concurrent duplicates are serialized by the `UNIQUE (event_id)` constraint and `SELECT ... FOR UPDATE`, returning HTTP `200` without re-processing.
+- `OrderServiceImpl` enforces the same payment-first rule: a restaurant cannot transition an unpaid `PLACED` order to `ACCEPTED`.
+
+### 2. Rider Location Tracking (M3)
+
+- `POST /api/riders/{id}/location` validates `ROLE_RIDER` + UUID match and performs two Redis writes via `StringRedisTemplate`:
+  - `GEOADD tomato:riders:locations <lng> <lat> <riderId>` (no TTL)
+  - `SET tomato:riders:last-seen:<riderId> <epochMs> EX 60` (`ONLINE_TTL = 60s`)
+- After both Redis writes succeed, `RiderLocationUpdatedEvent` is published in-process.
+- `getRiderLocation(UUID)` and `countNearbyOnlineRiders(...)` are **strictly read-only** (never mutate/prune Redis and never return expired coordinates).
+- `findNearbyOnlineRiders(...)` (used by dispatch) lazily prunes expired GEO members during `GEOSEARCH`.
+
+### 3. Automatic Rider Dispatch & Concurrency Protection (M4)
+
+```mermaid
+flowchart LR
+    REST["RESTAURANT<br/>POST /api/orders/{id}/status<br/>(READY)"] -->|Commits READY| PG[("PostgreSQL<br/>orders, rider_offers,<br/>rider_dispatch_profiles")]
+    REST -->|After commit| MQ["RabbitMQ<br/>tomato.dispatch.exchange<br/>→ order-ready.queue"]
+    MQ --> CONSUMER["OrderDispatchEventListener<br/>DispatchServiceImpl"]
+    CONSUMER -->|GEOSEARCH + TTL check| REDIS[("Redis GEO<br/>tomato:riders:locations")]
+    CONSUMER -->|Lock order + create PENDING offer<br/>30s expiry| PG
+    SWEEP["OfferExpiryScheduler<br/>(every 5s)"] -->|Expire & re-publish| MQ
+```
+
+- **No in-memory dispatch locks**: all concurrency invariants are enforced in PostgreSQL.
+- **Pessimistic locking (`SELECT ... FOR UPDATE`)**: `findByIdForUpdate` serializes concurrent offer creations and accepts on `orders` and `rider_offers`.
+- **Partial unique indexes**:
+  - `uk_rider_offers_one_pending_per_order` (`WHERE status = 'PENDING'`) prevents duplicate active offers on RabbitMQ redelivery.
+  - `uk_rider_offers_one_accepted_per_order` (`WHERE status = 'ACCEPTED'`) prevents double assignment.
+  - `uk_rider_offers_order_rider` (`UNIQUE (order_id, rider_id)`) prevents re-offering to the same rider.
+- **Atomic capacity reservation**: conditional `UPDATE rider_dispatch_profiles SET active_order_count = active_order_count + 1 WHERE rider_id = :riderId AND active_order_count < max_capacity`, backed by a DB `CHECK` constraint.
+- **Optimistic locking**: `@Version` on `orders` and `rider_offers`.
+- **Capacity release**: transitioning an assigned order to `DELIVERED` atomically decrements `active_order_count`.
+- **After-commit hook**: accepting an offer publishes `OrderRiderAssignedEvent` (delivered to SSE only after commit).
+- Poison messages route to `tomato.dispatch.order-ready.dlq` via `tomato.dispatch.dlx`.
+
+### 4. Live Order Tracking (SSE) & ETA (M5)
+
+- **Events**: `snapshot`, `order-status`, `rider-assigned`, `rider-location`, `rider-offline`.
+- **In-process event flow**:
+  - `OrderStatusChangedEvent` and `OrderRiderAssignedEvent` are handled via `@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)` (no fallback execution).
+  - `RiderLocationUpdatedEvent` is handled via `@EventListener` (published only after Redis writes succeed).
+  - Listener exceptions are isolated and logged so tracking failures never roll back order, payment, dispatch, or location API calls.
+- **`OrderTrackingHub`**:
+  - Manages `SseEmitter` subscriptions indexed by `orderId` and `riderId` in process memory.
+  - Thread-safe registration/unregistration inside `ConcurrentHashMap.compute(...)` prevents subscribe/unsubscribe races and cleans up unused rider index entries.
+  - Ignores out-of-order GPS events with older timestamps.
+  - Sends periodic heartbeats (`TRACKING_HEARTBEAT_INTERVAL_MS`, default `15s`) and cleans up emitters on completion, timeout, and IO errors.
+  - Closes streams after terminal statuses (`DELIVERED`, `CANCELLED`).
+- **`TrackingMaintenanceScheduler`**:
+  - Checks active tracked riders every `TRACKING_OFFLINE_CHECK_INTERVAL_MS` (default `10s`) using `getRiderLocation()`.
+  - Emits a single `rider-offline` event only on an online → offline transition (duplicate suppression).
+- **`EtaCalculator`**:
+  - Uses Haversine distance × `road-factor` (`1.3`) at `average-speed-kmh` (`25.0`), with `pickup-buffer-minutes` (`2`) and `arrival-threshold-km` (`0.1`).
+  - Phases: `PREPARING`, `AWAITING_RIDER`, `TO_PICKUP`, `TO_DESTINATION`, `RIDER_OFFLINE`, `COMPLETED`, `CANCELLED`.
+  - Returns `null` when coordinates are unavailable or the rider is offline — never fabricates ETAs.
+- **No long-lived DB transaction**: `OrderTrackingController` loads the initial snapshot before opening the `SseEmitter` stream.
+
+### 5. Hybrid AI Customer Support (M7)
+
+```mermaid
+flowchart LR
+    REQ["POST /api/support/ask<br/>CUSTOMER / ADMIN"] --> SVC["SupportServiceImpl<br/>(no outer @Transactional)"]
+    SVC --> AUTH["Resolve orderId &<br/>enforce ownership / ADMIN"]
+    AUTH --> TOOLS["SupportToolServiceImpl<br/>(read-only tools)"]
+    TOOLS --> CLS["DelayReasonClassifier<br/>(deterministic priority)"]
+    CLS --> GEN{"SUPPORT_AI_ENABLED=true<br/>& config present?"}
+    GEN -->|No| DET["DeterministicSupportAnswerGenerator<br/>(always available)"]
+    GEN -->|Yes| LLM["ExternalLlmSupportAnswerGenerator<br/>(RestClient, sanitized facts)"]
+    LLM -->|Timeout / 429 / 5xx /<br/>invalid output| DET
+```
+
+- **Read-only diagnostic tools**: `get_order_tracking_snapshot`, `get_order_payment_status`, `get_order_dispatch_attempts`, `check_nearby_online_riders` (strictly non-mutating).
+- **Privacy & safety**: authorization executes **before** any diagnostic repository or Redis query. Only sanitized non-PII diagnostics and the customer question are sent to the LLM; no database access, JWTs, or secrets are ever exposed.
+- **Fallback guarantee**: any provider error, timeout, malformed JSON, blank output, or oversized response seamlessly falls back to `DeterministicSupportAnswerGenerator`.
+
+### 6. Conditional Evaluator Hook (M8)
+
+- Registered **only** when `app.eval.enabled=true` (`EVAL_ENABLED=true`).
+- Reuses `PasswordService` (BCrypt), `JwtService`, `RiderLocationService`, and `RestaurantLocationService` inside a `@Transactional` boundary.
+- Registers each rider ID in `seededRedisRiderIds` **before** calling `riderLocationService.updateLocation(...)`, so even a partial failure between `GEOADD` and `SET` triggers best-effort Redis cleanup without masking the original exception.
+
+## Key Design Decisions & Trade-Offs
+
+| Decision | Benefit | Trade-Off / Limitation |
+| --- | --- | --- |
+| Modular monolith | Simple local dev, single transactional boundary, low operational overhead | Requires discipline to preserve module boundaries |
+| SSE over WebSockets | Unidirectional server → client updates over standard HTTP; fits `fetch()` + Bearer JWT cleanly | No client-to-server streaming on the same socket |
+| In-process `OrderTrackingHub` | Zero extra broker infrastructure for a single-instance deployment | Not horizontally scalable without Redis Pub/Sub or similar fan-out |
+| Redis GEO + 60s last-seen key (no DB GPS history) | Low latency and zero write amplification on PostgreSQL | `tomato:riders:locations` has no TTL and relies on lazy pruning during dispatch searches |
+| PostgreSQL row locks & partial unique indexes | Correctness across restarts and multiple dispatch consumers | Slight lock contention per order (acceptable for order-level granularity) |
+| Payment-first state machine + raw-body HMAC | Prevents unpaid order acceptance, tampering, and replay attacks | Requires accurate server clock sync within `±PAYMENT_WEBHOOK_TOLERANCE_SECONDS` |
+| Hybrid AI support (deterministic default) | Works reliably with zero external API keys, cost, or latency risk | Less conversational phrasing when `SUPPORT_AI_ENABLED=false` |
+| `fetch()` + `ReadableStream` for SSE | Sends `Authorization: Bearer <token>` header; avoids JWTs in URLs/logs | Slightly more client parsing logic than native `EventSource` |
+
+## Known Limitations
+
+- Single-instance in-memory SSE hub (no multi-instance fan-out).
+- No automated admin seeding or admin order-status override endpoint.
+- Customer cancellation workflow is not exposed via `POST /api/orders/{id}/status`.
+- Local `docker-compose.yml` Redis runs without `--requirepass`; `REDIS_PASSWORD` must stay empty locally.
+- External LLM provider integration is verified with mocked HTTP tests only (`SUPPORT_AI_ENABLED=false` by default).
+- No Testcontainers configured in `backend/pom.xml`.

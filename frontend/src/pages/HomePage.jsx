@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { API_BASE_URL, apiClient } from '../api/client.js';
 
 const STACK_ITEMS = [
@@ -16,14 +17,25 @@ const STACK_ITEMS = [
   },
   {
     name: 'Frontend Client',
-    detail: 'React · Vite · Tailwind CSS · React Router · Axios',
+    detail: 'React · Vite · Tailwind CSS · React Router · Axios · Leaflet',
   },
 ];
 
 export default function HomePage() {
+  const navigate = useNavigate();
+  const [orderIdInput, setOrderIdInput] = useState('');
   const [health, setHealth] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
+
+  const handleTrackSubmit = (e) => {
+    e.preventDefault();
+    const trimmed = orderIdInput.trim();
+    if (!trimmed) {
+      return;
+    }
+    navigate(`/orders/${encodeURIComponent(trimmed)}/track`);
+  };
 
   const checkHealth = useCallback(async () => {
     setLoading(true);
@@ -50,10 +62,35 @@ export default function HomePage() {
           Order Dispatch &amp; Live Tracking
         </h1>
         <p className="max-w-2xl text-slate-400">
-          Phase 1 sets up the modular monolith foundation, infrastructure services,
-          API documentation, and frontend shell. Domain modules (auth, orders,
-          payments, dispatch, live tracking, and AI) will be added in later phases.
+          Real-time food delivery dispatch and tracking platform featuring JWT authentication,
+          idempotent order creation, Redis GEO rider discovery, RabbitMQ automatic offer dispatch,
+          and live customer tracking over Server-Sent Events (SSE) with ETA estimates and an
+          interactive Leaflet map.
         </p>
+      </section>
+
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+        <h2 className="text-lg font-semibold text-white">Track an Order</h2>
+        <p className="mt-1 text-sm text-slate-400">
+          Enter an order UUID to open the live SSE tracking view with ETA and map updates.
+        </p>
+        <form onSubmit={handleTrackSubmit} className="mt-4 flex flex-col gap-3 sm:flex-row">
+          <input
+            type="text"
+            value={orderIdInput}
+            onChange={(e) => setOrderIdInput(e.target.value)}
+            placeholder="e.g. 550e8400-e29b-41d4-a716-446655440000"
+            aria-label="Order ID"
+            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white placeholder-slate-500 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
+          />
+          <button
+            type="submit"
+            disabled={!orderIdInput.trim()}
+            className="rounded-lg bg-rose-600 px-5 py-2 text-sm font-medium text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            Track Order
+          </button>
+        </form>
       </section>
 
       <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-6">

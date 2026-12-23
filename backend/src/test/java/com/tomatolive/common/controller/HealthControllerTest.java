@@ -6,18 +6,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.tomatolive.config.CorsConfig;
 import com.tomatolive.config.SecurityConfig;
+import com.tomatolive.security.CustomUserDetailsService;
+import com.tomatolive.security.JwtAuthenticationFilter;
+import com.tomatolive.security.JwtService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(HealthController.class)
-@Import({SecurityConfig.class, CorsConfig.class})
+@Import({SecurityConfig.class, CorsConfig.class, JwtAuthenticationFilter.class})
 class HealthControllerTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @MockitoBean
+    private JwtService jwtService;
+
+    @MockitoBean
+    private CustomUserDetailsService userDetailsService;
 
     @Test
     void healthEndpointReturnsUpWithoutAuthentication() throws Exception {
@@ -32,6 +42,6 @@ class HealthControllerTest {
     @Test
     void unmappedEndpointRequiresAuthentication() throws Exception {
         mockMvc.perform(get("/api/private-check"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
     }
 }

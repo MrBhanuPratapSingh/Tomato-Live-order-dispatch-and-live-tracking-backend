@@ -1,30 +1,55 @@
 package com.tomatolive.config;
 
+import com.tomatolive.security.JwtAuthenticationFilter;
+import jakarta.servlet.DispatcherType;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 /**
- * Phase 1 security baseline.
- * Permits health and OpenAPI documentation routes; authentication will be added in a later phase.
+ * Stateless Spring Security configuration using JWT Bearer authentication.
+ * Permits auth registration/login, health, and OpenAPI documentation routes;
+ * all other endpoints require a valid JWT.
  */
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 public class SecurityConfig {
 
+    private final JwtAuthenticationFilter jwtAuthenticationFilter;
+
+    public SecurityConfig(JwtAuthenticationFilter jwtAuthenticationFilter) {
+        this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+    }
+
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(
+            HttpSecurity http,
+            @Value("${app.eval.enabled:false}") boolean evalEnabled
+    ) throws Exception {
         http
                 .cors(Customizer.withDefaults())
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
+                .authorizeHttpRequests(auth -> {
+                        // Allow internal async completion dispatches after the initial REQUEST was already authenticated/authorized.
+                        auth.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         .requestMatchers(
+                                "/api/auth/register",
+                                "/api/auth/login",
                                 "/api/health",
                                 "/actuator/health",
                                 "/actuator/health/**",
@@ -34,11 +59,35 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**"
                         ).permitAll()
-                        .anyRequest().authenticated()
-                )
+                        .requestMatchers(HttpMethod.POST, "/api/orders").hasRole("CUSTOMER")
+                        // Webhook authenticates via mandatory HMAC-SHA256 signature verification (enforced in webhook step).
+                        .requestMatchers(HttpMethod.POST, "/api/payments/webhook").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/orders/*/track").hasAnyRole("CUSTOMER", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/support/ask").hasAnyRole("CUSTOMER", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/orders/*/status").hasAnyRole("RESTAURANT", "RIDER")
+                        .requestMatchers(HttpMethod.POST, "/api/orders/*/dispatch").hasAnyRole("RESTAURANT", "ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/riders/*/location").hasRole("RIDER")
+                        .requestMatchers(HttpMethod.GET, "/api/riders/*/offers").hasRole("RIDER")
+                        .requestMatchers(HttpMethod.POST, "/api/riders/*/offers/*/accept").hasRole("RIDER")
+                        .requestMatchers(HttpMethod.POST, "/api/riders/*/offers/*/reject").hasRole("RIDER")
+                        .requestMatchers(HttpMethod.PUT, "/api/restaurants/*/location").hasRole("RESTAURANT");
+                        if (evalEnabled) {
+                            auth.requestMatchers(HttpMethod.POST, "/api/eval/actors").permitAll();
+                        }
+                        auth.anyRequest().authenticated();
+                })
                 .httpBasic(AbstractHttpConfigurer::disable)
-                .formLogin(AbstractHttpConfigurer::disable);
+                .formLogin(AbstractHttpConfigurer::disable)
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+                )
+                .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
+    }
+
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
     }
 }

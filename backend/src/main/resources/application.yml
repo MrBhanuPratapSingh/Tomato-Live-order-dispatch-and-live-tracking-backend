@@ -15,11 +15,18 @@ spring:
   jpa:
     open-in-view: false
     hibernate:
-      # No domain entities exist in Phase 1. Switch to Flyway/Liquibase migrations in later phases.
+      # Schema changes are managed by Flyway migrations in classpath:db/migration.
       ddl-auto: none
     properties:
       hibernate:
         format_sql: true
+
+  # Reuses spring.datasource connection settings (no hardcoded credentials).
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
 
   data:
     redis:
@@ -42,6 +49,43 @@ app:
   version: 0.1.0
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
+  jwt:
+    # Must be supplied via environment variable JWT_SECRET (at least 32 bytes for HS256).
+    secret: ${JWT_SECRET:}
+    expiration-ms: ${JWT_EXPIRATION_MS:3600000}
+  dispatch:
+    search-radius-km: ${DISPATCH_SEARCH_RADIUS_KM:5.0}
+    max-candidates: ${DISPATCH_MAX_CANDIDATES:20}
+    offer-expiry-seconds: ${DISPATCH_OFFER_EXPIRY_SECONDS:30}
+    default-rider-capacity: ${DISPATCH_DEFAULT_RIDER_CAPACITY:1}
+    expiry-sweep-interval-ms: ${DISPATCH_EXPIRY_SWEEP_INTERVAL_MS:5000}
+  tracking:
+    eta:
+      road-factor: ${TRACKING_ETA_ROAD_FACTOR:1.3}
+      average-speed-kmh: ${TRACKING_ETA_AVERAGE_SPEED_KMH:25.0}
+      pickup-buffer-minutes: ${TRACKING_ETA_PICKUP_BUFFER_MINUTES:2}
+      arrival-threshold-km: ${TRACKING_ETA_ARRIVAL_THRESHOLD_KM:0.1}
+    sse-timeout-ms: ${TRACKING_SSE_TIMEOUT_MS:1800000}
+    heartbeat-interval-ms: ${TRACKING_HEARTBEAT_INTERVAL_MS:15000}
+    offline-check-interval-ms: ${TRACKING_OFFLINE_CHECK_INTERVAL_MS:10000}
+  payment:
+    # Must be supplied via environment variable PAYMENT_WEBHOOK_SECRET (never hardcoded).
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+    webhook-tolerance-seconds: ${PAYMENT_WEBHOOK_TOLERANCE_SECONDS:300}
+  support:
+    # Optional external LLM integration (disabled by default; deterministic answers always work).
+    ai-enabled: ${SUPPORT_AI_ENABLED:false}
+    ai-api-url: ${SUPPORT_AI_API_URL:}
+    ai-api-key: ${SUPPORT_AI_API_KEY:}
+    ai-model: ${SUPPORT_AI_MODEL:}
+    ai-timeout-ms: ${SUPPORT_AI_TIMEOUT_MS:5000}
+    kitchen-prep-delay-minutes: ${SUPPORT_KITCHEN_PREP_DELAY_MINUTES:20}
+    dispatch-wait-delay-minutes: ${SUPPORT_DISPATCH_WAIT_DELAY_MINUTES:5}
+    pickup-delay-minutes: ${SUPPORT_PICKUP_DELAY_MINUTES:10}
+    delivery-delay-minutes: ${SUPPORT_DELIVERY_DELAY_MINUTES:30}
+  eval:
+    # Disabled by default; enable only for automated local/evaluator test runs.
+    enabled: ${EVAL_ENABLED:false}
 
 springdoc:
   api-docs:
