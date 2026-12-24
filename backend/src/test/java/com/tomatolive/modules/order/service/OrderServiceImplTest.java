@@ -17,6 +17,7 @@ import com.tomatolive.modules.dispatch.exception.MissingRestaurantLocationExcept
 import com.tomatolive.modules.dispatch.exception.OrderAlreadyAssignedException;
 import com.tomatolive.modules.dispatch.messaging.OrderDispatchEventPublisher;
 import com.tomatolive.modules.dispatch.repository.RiderDispatchProfileRepository;
+import com.tomatolive.modules.dispatch.repository.RiderOfferRepository;
 import com.tomatolive.modules.order.dto.CreateOrderRequest;
 import com.tomatolive.modules.order.dto.OrderResponse;
 import com.tomatolive.modules.order.dto.RedispatchResponse;
@@ -88,6 +89,9 @@ class OrderServiceImplTest {
     private RiderDispatchProfileRepository riderDispatchProfileRepository;
 
     @Mock
+    private RiderOfferRepository riderOfferRepository;
+
+    @Mock
     private RestaurantLocationRepository restaurantLocationRepository;
 
     private OrderServiceImpl orderService;
@@ -106,6 +110,7 @@ class OrderServiceImplTest {
                 dispatchEventPublisher,
                 applicationEventPublisher,
                 riderDispatchProfileRepository,
+                riderOfferRepository,
                 restaurantLocationRepository,
                 txManager
         );

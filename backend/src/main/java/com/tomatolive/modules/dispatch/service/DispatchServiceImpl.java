@@ -29,18 +29,23 @@ import com.tomatolive.modules.tracking.event.OrderRiderAssignedEvent;
 import com.tomatolive.security.CustomUserDetails;
 import jakarta.persistence.OptimisticLockException;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -70,6 +75,7 @@ public class DispatchServiceImpl implements DispatchService {
     private final TransactionTemplate writeTx;
     private final TransactionTemplate readNewTx;
     private final Clock clock;
+    private final ConcurrentHashMap<UUID, Instant> lastRedispatchAttemptByOrder = new ConcurrentHashMap<>();
 
     @Autowired
     public DispatchServiceImpl(
@@ -245,6 +251,7 @@ public class DispatchServiceImpl implements DispatchService {
                         expiresAt
                 );
                 RiderOffer saved = offerRepository.saveAndFlush(offer);
+                lastRedispatchAttemptByOrder.remove(orderId);
                 log.info("Created pending offerId={} for orderId={} riderId={} distanceKm={} expiresAt={}",
                         saved.getId(), orderId, chosen.riderId(), chosen.distanceKm(), expiresAt);
                 return saved;
@@ -445,6 +452,94 @@ public class DispatchServiceImpl implements DispatchService {
         return expiredCount;
     }
 
+    @Override
+    public int requeueUnassignedReadyOrders(int limit, Duration cooldown) {
+        if (limit <= 0) {
+            throw new IllegalArgumentException("Redispatch batch limit must be greater than zero.");
+        }
+        Duration effectiveCooldown = cooldown == null || cooldown.isNegative() ? Duration.ZERO : cooldown;
+        Instant now = clock.instant();
+        LocalDateTime nowUtc = nowLocalDateTime();
+
+        if (!effectiveCooldown.isZero()) {
+            Instant pruneCutoff = now.minus(effectiveCooldown);
+            lastRedispatchAttemptByOrder.entrySet().removeIf(entry -> !entry.getValue().isAfter(pruneCutoff));
+        }
+
+        List<Order> candidates = readNewTx.execute(status ->
+                orderRepository.findUnassignedReadyOrdersEligibleForDispatch(
+                        OrderStatus.READY,
+                        OfferStatus.PENDING,
+                        nowUtc,
+                        PageRequest.of(0, limit)
+                )
+        );
+        if (candidates == null || candidates.isEmpty()) {
+            return 0;
+        }
+
+        int queuedCount = 0;
+        for (Order order : candidates) {
+            if (order == null
+                    || order.getId() == null
+                    || order.getStatus() != OrderStatus.READY
+                    || order.getAssignedRiderId() != null) {
+                continue;
+            }
+
+            UUID orderId = order.getId();
+            boolean claimed = claimRedispatchAttempt(orderId, now, effectiveCooldown);
+            if (!claimed) {
+                continue;
+            }
+
+            Optional<RestaurantLocation> locationOpt =
+                    restaurantLocationRepository.findById(order.getRestaurantId());
+            if (locationOpt.isEmpty()) {
+                log.warn("Skipping automatic redispatch for orderId={}: restaurantId={} has no pickup location",
+                        orderId, order.getRestaurantId());
+                continue;
+            }
+
+            RestaurantLocation location = locationOpt.get();
+            OrderReadyEvent event = new OrderReadyEvent(
+                    orderId,
+                    order.getRestaurantId(),
+                    location.getLatitude(),
+                    location.getLongitude(),
+                    now
+            );
+            try {
+                eventPublisher.publishOrderReady(event);
+                queuedCount++;
+            } catch (RuntimeException ex) {
+                log.error("Failed to publish automatic redispatch event for orderId={}", orderId, ex);
+            }
+        }
+
+        if (queuedCount > 0) {
+            log.info("Queued {} unassigned READY order(s) for automatic redispatch", queuedCount);
+        }
+        return queuedCount;
+    }
+
+    private boolean claimRedispatchAttempt(UUID orderId, Instant now, Duration cooldown) {
+        if (cooldown.isZero()) {
+            lastRedispatchAttemptByOrder.put(orderId, now);
+            return true;
+        }
+        boolean[] allowed = new boolean[1];
+        lastRedispatchAttemptByOrder.compute(orderId, (id, previous) -> {
+            if (previous != null && previous.plus(cooldown).isAfter(now)) {
+                allowed[0] = false;
+                return previous;
+            }
+            allowed[0] = true;
+            return now;
+        });
+        return allowed[0];
+    }
+
     private RiderDispatchProfile getOrCreateProfile(UUID riderId) {
         Optional<RiderDispatchProfile> existing = profileRepository.findById(riderId);
         if (existing.isPresent()) {
@@ -520,7 +615,7 @@ public class DispatchServiceImpl implements DispatchService {
     }
 
     private LocalDateTime nowLocalDateTime() {
-        return LocalDateTime.now(clock);
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
     }
 
     private record DispatchPreparation(

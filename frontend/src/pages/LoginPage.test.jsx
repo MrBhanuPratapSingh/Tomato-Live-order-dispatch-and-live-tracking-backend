@@ -147,6 +147,30 @@ describe('Login navigation and routes', () => {
     expect(await screen.findByRole('heading', { name: /Order Dispatch & Live Tracking/i })).toBeInTheDocument();
   });
 
+  it.each([
+    '/login?redirect=/\\evil.example/steal',
+    '/login?redirect=/register',
+    '/login?redirect=/login/nested',
+  ])('rejects unsafe redirect target %s and falls back to homepage', async (entry) => {
+    const login = vi.fn().mockResolvedValue({ accessToken: 'jwt', role: 'CUSTOMER' });
+    mockUseAuth.mockReturnValue({
+      isAuthenticated: false,
+      user: null,
+      login,
+      logout: vi.fn(),
+      authNotice: null,
+      clearAuthNotice: vi.fn(),
+    });
+
+    renderWithRoutes(entry);
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'customer@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(await screen.findByRole('heading', { name: /Order Dispatch & Live Tracking/i })).toBeInTheDocument();
+  });
+
   it('redirects already-authenticated users away from /login', async () => {
     mockUseAuth.mockReturnValue({
       isAuthenticated: true,

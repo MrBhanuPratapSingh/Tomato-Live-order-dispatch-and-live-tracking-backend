@@ -59,6 +59,10 @@ app:
     offer-expiry-seconds: ${DISPATCH_OFFER_EXPIRY_SECONDS:30}
     default-rider-capacity: ${DISPATCH_DEFAULT_RIDER_CAPACITY:1}
     expiry-sweep-interval-ms: ${DISPATCH_EXPIRY_SWEEP_INTERVAL_MS:5000}
+    redispatch-interval-ms: ${DISPATCH_REDISPATCH_INTERVAL_MS:15000}
+    redispatch-cooldown-seconds: ${DISPATCH_REDISPATCH_COOLDOWN_SECONDS:15}
+    redispatch-batch-size: ${DISPATCH_REDISPATCH_BATCH_SIZE:50}
+    capacity-release-batch-size: ${DISPATCH_CAPACITY_RELEASE_BATCH_SIZE:20}
   tracking:
     eta:
       road-factor: ${TRACKING_ETA_ROAD_FACTOR:1.3}

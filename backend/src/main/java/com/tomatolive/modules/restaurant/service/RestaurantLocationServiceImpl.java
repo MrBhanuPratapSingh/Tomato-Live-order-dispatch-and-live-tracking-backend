@@ -5,8 +5,11 @@ import com.tomatolive.modules.restaurant.dto.UpdateRestaurantLocationRequest;
 import com.tomatolive.modules.restaurant.entity.RestaurantLocation;
 import com.tomatolive.modules.restaurant.repository.RestaurantLocationRepository;
 import com.tomatolive.security.CustomUserDetails;
+import java.time.Clock;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,9 +23,19 @@ public class RestaurantLocationServiceImpl implements RestaurantLocationService 
     private static final String ROLE_RESTAURANT = "ROLE_RESTAURANT";
 
     private final RestaurantLocationRepository restaurantLocationRepository;
+    private final Clock clock;
 
+    @Autowired
     public RestaurantLocationServiceImpl(RestaurantLocationRepository restaurantLocationRepository) {
+        this(restaurantLocationRepository, Clock.systemUTC());
+    }
+
+    public RestaurantLocationServiceImpl(
+            RestaurantLocationRepository restaurantLocationRepository,
+            Clock clock
+    ) {
         this.restaurantLocationRepository = restaurantLocationRepository;
+        this.clock = clock;
     }
 
     @Override
@@ -43,7 +56,7 @@ public class RestaurantLocationServiceImpl implements RestaurantLocationService 
 
         location.setLatitude(request.getLatitude());
         location.setLongitude(request.getLongitude());
-        location.setUpdatedAt(LocalDateTime.now());
+        location.setUpdatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
 
         RestaurantLocation saved = restaurantLocationRepository.saveAndFlush(location);
         return RestaurantLocationResponse.from(saved);

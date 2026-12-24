@@ -19,13 +19,13 @@ function isValidPoint(point) {
 
 function createPinIcon({ bgColor, borderColor, label, pulse = false }) {
   const pulseRing = pulse
-    ? `<span style="position:absolute;inset:-4px;border-radius:9999px;background:${bgColor};opacity:0.35;"></span>`
+    ? `<span style="position:absolute;inset:-4px;border-radius:9999px;background:${bgColor};opacity:0.28;"></span>`
     : '';
   return L.divIcon({
     className: 'tomato-live-marker',
     html: `<div style="position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
       ${pulseRing}
-      <div style="position:relative;width:28px;height:28px;border-radius:9999px;background:${bgColor};border:2px solid ${borderColor};color:#ffffff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);">${label}</div>
+      <div style="position:relative;width:28px;height:28px;border-radius:9999px;background:${bgColor};border:2px solid ${borderColor};color:#ffffff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(15,23,42,0.28);">${label}</div>
     </div>`,
     iconSize: [30, 30],
     iconAnchor: [15, 15],
@@ -35,19 +35,19 @@ function createPinIcon({ bgColor, borderColor, label, pulse = false }) {
 
 const RESTAURANT_ICON = createPinIcon({
   bgColor: '#d97706',
-  borderColor: '#fef3c7',
+  borderColor: '#ffffff',
   label: 'R',
 });
 
 const DESTINATION_ICON = createPinIcon({
-  bgColor: '#10b981',
-  borderColor: '#d1fae5',
+  bgColor: '#059669',
+  borderColor: '#ffffff',
   label: 'D',
 });
 
 const RIDER_ICON = createPinIcon({
-  bgColor: '#e11d48',
-  borderColor: '#ffe4e6',
+  bgColor: '#dc2626',
+  borderColor: '#ffffff',
   label: 'B',
   pulse: true,
 });
@@ -98,11 +98,12 @@ export default function OrderTrackingMap({
 
   if (positions.length === 0) {
     return (
-      <div className="flex h-72 items-center justify-center rounded-xl border border-slate-800 bg-slate-950/80 px-6 text-center sm:h-96">
-        <div className="space-y-1">
-          <p className="text-sm font-medium text-slate-300">Map coordinates unavailable</p>
-          <p className="text-xs text-slate-500">
-            Locations will appear automatically once restaurant, delivery, or live rider coordinates are available.
+      <div className="flex h-80 items-center justify-center rounded-2xl border border-slate-200 bg-white px-6 text-center shadow-xs sm:h-[420px]">
+        <div className="max-w-sm space-y-1.5">
+          <p className="text-sm font-semibold text-slate-800">Map coordinates unavailable</p>
+          <p className="text-xs leading-relaxed text-slate-500">
+            Locations will appear automatically once restaurant, delivery, or live rider coordinates
+            are reported.
           </p>
         </div>
       </div>
@@ -110,8 +111,8 @@ export default function OrderTrackingMap({
   }
 
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
-      <div className="h-72 w-full sm:h-96">
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div className="h-80 w-full sm:h-[420px]">
         <MapContainer
           center={positions[0]}
           zoom={14}
@@ -132,8 +133,8 @@ export default function OrderTrackingMap({
             >
               <Popup>
                 <div className="text-xs">
-                  <div className="font-semibold">Restaurant pickup</div>
-                  <div>
+                  <div className="font-semibold text-slate-900">Restaurant pickup</div>
+                  <div className="font-mono text-slate-600">
                     {restaurantLocation.latitude.toFixed(5)}, {restaurantLocation.longitude.toFixed(5)}
                   </div>
                 </div>
@@ -148,8 +149,8 @@ export default function OrderTrackingMap({
             >
               <Popup>
                 <div className="text-xs">
-                  <div className="font-semibold">Delivery destination</div>
-                  <div>
+                  <div className="font-semibold text-slate-900">Delivery destination</div>
+                  <div className="font-mono text-slate-600">
                     {deliveryLocation.latitude.toFixed(5)}, {deliveryLocation.longitude.toFixed(5)}
                   </div>
                 </div>
@@ -164,8 +165,8 @@ export default function OrderTrackingMap({
             >
               <Popup>
                 <div className="text-xs">
-                  <div className="font-semibold">Assigned rider (live)</div>
-                  <div>
+                  <div className="font-semibold text-slate-900">Assigned rider (live)</div>
+                  <div className="font-mono text-slate-600">
                     {riderLocation.latitude.toFixed(5)}, {riderLocation.longitude.toFixed(5)}
                   </div>
                 </div>
@@ -175,23 +176,23 @@ export default function OrderTrackingMap({
         </MapContainer>
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 border-t border-slate-800 bg-slate-900/60 px-4 py-2.5 text-xs text-slate-300">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-amber-600 text-[10px] font-bold text-white">
+      <div className="flex flex-wrap items-center gap-5 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs font-medium text-slate-600">
+        <span className="inline-flex items-center gap-2">
+          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-amber-600 text-[10px] font-bold text-white shadow-xs">
             R
           </span>
           Restaurant
         </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-[10px] font-bold text-white">
+        <span className="inline-flex items-center gap-2">
+          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-[10px] font-bold text-white shadow-xs">
             D
           </span>
           Destination
         </span>
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-2">
           <span
-            className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold text-white ${
-              hasLiveRider ? 'bg-rose-600' : 'bg-slate-600'
+            className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white shadow-xs ${
+              hasLiveRider ? 'bg-red-600' : 'bg-slate-400'
             }`}
           >
             B

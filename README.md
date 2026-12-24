@@ -2,12 +2,12 @@
 
 Order Dispatch and Live Tracking platform built as a **modular monolith** with Java 17, Spring Boot 3.4, React 19 + Vite, Leaflet, PostgreSQL 16/PostGIS, Redis 7, and RabbitMQ 3.13.
 
-> **Current status: M1–M8 implemented (local & automated test verified)**
-> - **M1 / M2 — Auth & Order Management**: JWT authentication, RBAC, idempotent order creation, role-checked status transitions with optimistic locking (`@Version`).
-> - **M3 — Rider Location**: Redis GEO live coordinates with a 60-second last-seen online TTL (no PostgreSQL GPS history).
-> - **M4 — Automatic Rider Dispatch**: RabbitMQ `OrderReadyEvent` dispatch, expiring `rider_offers`, reject/expiry fallback, and PostgreSQL atomic capacity/assignment locking.
+> **Current status: M1–M8 + Automatic Redispatch, Role-Aware Registration & Order Cancellation implemented (automated tests verified)**
+> - **M1 / M2 — Auth & Order Management**: JWT authentication, RBAC, role-aware registration (`CUSTOMER`, `RESTAURANT`, `RIDER`; `ADMIN` rejected), idempotent order creation, role-checked status transitions with optimistic locking (`@Version`), and idempotent order cancellation (`POST /api/orders/{id}/cancel`).
+> - **M3 — Rider Location**: Redis GEO live coordinates with a 60-second last-seen online TTL (no PostgreSQL GPS history) and a 5-second frontend GPS heartbeat (`useRiderHeartbeat`).
+> - **M4 — Automatic Rider Dispatch & Redispatch**: RabbitMQ `OrderReadyEvent` dispatch, expiring `rider_offers`, reject/expiry fallback, periodic unassigned-`READY` redispatch, `AFTER_COMMIT` capacity-release redispatch (on `DELIVERED` and assigned-order cancellation), and PostgreSQL atomic capacity/assignment locking.
 > - **M5 — Live Order Tracking & ETA**: Authenticated SSE stream (`GET /api/orders/{id}/track`) backed by an in-process tracking hub, Haversine ETA calculator, and React + Leaflet customer tracking UI.
-> - **M6 — Payment Webhook Integration**: Payment-first acceptance rule (`PLACED → ACCEPTED` requires `PAID`), HMAC-SHA256 `X-Signature` verification over the raw request body, timestamp replay protection, and database-backed webhook idempotency.
+> - **M6 — Payment Webhook Integration**: Payment-first acceptance rule (`PLACED → ACCEPTED` requires `PAID`), HMAC-SHA256 `X-Signature` verification over the raw request body, timestamp replay protection, database-backed webhook idempotency, and `PAID → REFUND_PENDING` tracking on cancellation (no automatic refund).
 > - **M7 — AI-Powered Customer Support**: `POST /api/support/ask` with read-only diagnostic tools, deterministic delay reason classification, always-on deterministic answers, and optional external LLM synthesis (disabled by default) with safe fallback.
 > - **M8 — Evaluator Hook**: Conditional `POST /api/eval/actors` endpoint behind `EVAL_ENABLED=false` for automated evaluation runs.
 
@@ -23,7 +23,8 @@ Tomato-Live/
 │   │   └── modules/          # auth, order, rider, restaurant, dispatch, tracking, payment, support, eval
 │   ├── src/main/resources/
 │   │   ├── application.yml
-│   │   └── db/migration/     # Flyway migrations V1–V6
+│   │   └── db/migration/     # Flyway migrations V1–V7
+│   ├── test-order-cancellation.ps1
 │   ├── test-payment-webhook.ps1
 │   └── test-invalid-payment-webhook.ps1
 ├── frontend/                 # React 19 + Vite 6 + Tailwind CSS 4 + React Router 7 + Leaflet + Axios + Vitest
@@ -76,7 +77,7 @@ docker compose down
 
 ### 3. Run the backend (Spring Boot)
 
-Flyway migrations `V1`–`V6` run automatically at startup (`validate-on-migrate: true`, `ddl-auto: none`).
+Flyway migrations `V1`–`V7` run automatically at startup (`validate-on-migrate: true`, `ddl-auto: none`).
 
 ```powershell
 Set-Location backend
@@ -115,11 +116,16 @@ npm run dev
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Home page with connectivity status and an order tracking lookup form |
-| `/login` | Sign-in page reusing `LoginForm`; redirects back to the intended tracking route or `/` |
+| `/` | Operational dashboard with connectivity status, honest KPI states, and recent-orders summary |
+| `/login` | Sign-in page reusing `LoginForm`; redirects back to the intended destination or `/` |
+| `/register` | Public registration page for `CUSTOMER`, `RESTAURANT`, and `RIDER` (`ADMIN` excluded); displays the actual role returned by `response.data.role` |
+| `/orders` | Order lookup, status transitions, and dispatch retry controls (no Cancel Order button yet) |
+| `/tracking` | Live tracking lookup hub redirecting to `/orders/:orderId/track` |
 | `/orders/:orderId/track` | Live customer/admin order tracking page with SSE updates, ETA phases, progress timeline, and Leaflet OpenStreetMap view |
+| `/riders` | Rider operations page with automatic 5-second GPS heartbeat (`useRiderHeartbeat`), manual GPS ping fallback, and automatic 5-second pending offer polling |
+| `/support` | Customer/admin support chat backed by `POST /api/support/ask` |
 
-- JWT authentication uses `AuthContext`, attaches `Authorization: Bearer <token>` on API and SSE `fetch()` calls, and **never** places JWTs in URL query parameters.
+- JWT authentication uses `AuthContext` (`window.sessionStorage` key `tomato_live_auth`), attaches `Authorization: Bearer <token>` on API and SSE `fetch()` calls, and **never** places JWTs in URL query parameters.
 - The browser `EventSource` API is intentionally **not** used because it cannot send custom `Authorization` headers; tracking uses `fetch()` with `ReadableStream` SSE parsing, `AbortController` cleanup, and bounded exponential-backoff reconnects.
 
 ## Build & Test Commands (PowerShell)
@@ -140,13 +146,14 @@ npm test
 npm run build
 ```
 
-### Verified Test Results (24 December 2026)
+### Verified Test Results (25 December 2026)
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml package` | **323 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** |
-| Frontend (Vitest + React Testing Library) | `npm test` (in `frontend/`) | **20 tests run, 20 passed** *(verified during M5 frontend completion; not re-run during doc update)* |
-| Frontend production bundle | `npm run build` (in `frontend/`) | **`vite build` succeeded** *(verified during M5 frontend completion)* |
+| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml clean test` | **363 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** |
+| Frontend (Vitest + React Testing Library) | `npm --prefix frontend test` | **10 test files passed, 67 tests passed, 0 failed** |
+| Frontend production bundle | `npm --prefix frontend run build` | **`vite build` succeeded in 8.98s** (`dist/assets/index-CBG_GMlw.js 594.87 kB`, existing `>500 kB` chunk-size warning remains) |
+| Live order cancellation (`POST /api/orders/{id}/cancel`) | `backend\test-order-cancellation.ps1` | **Verified** — 1st call returned HTTP `200` (`CANCELLED`), 2nd call returned HTTP `200` (`alreadyCancelled: true`), PostgreSQL confirmed `CANCELLED` with other orders, total offers, and rider capacity unchanged |
 
 > Note: External LLM HTTP calls are tested using mocked HTTP clients only; live calls to an external AI provider have not been verified in this environment. Testcontainers is not configured in `backend/pom.xml`.
 
@@ -156,12 +163,13 @@ npm run build
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | Public | Application liveness check |
 | `GET` | `/actuator/health` | Public | Infrastructure health check (details hidden unless `ACTUATOR_HEALTH_DETAILS` is changed) |
-| `POST` | `/api/auth/register` | Public | Registers a `CUSTOMER` account and returns JWT |
-| `POST` | `/api/auth/login` | Public | Authenticates user and returns JWT |
+| `POST` | `/api/auth/register` | Public | Registers a `CUSTOMER`, `RESTAURANT`, or `RIDER` account (`ADMIN` rejected with `400`), initializes a `RiderDispatchProfile` for `RIDER`, and returns JWT + persisted `role` |
+| `POST` | `/api/auth/login` | Public | Authenticates user and returns JWT (`accessToken`) |
 | `POST` | `/api/orders` | `CUSTOMER` | Creates an order (`PLACED`, `payment_status=PENDING`). Requires `Idempotency-Key` header. |
-| `GET` | `/api/orders/{id}` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, `ADMIN` | Returns order details |
+| `GET` | `/api/orders/{id}` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, `ADMIN` | Returns order details (does not include `paymentStatus`) |
 | `POST` | `/api/orders/{id}/status` | `RESTAURANT`, `RIDER` | Transitions order status with optimistic locking (`@Version`) and payment-first enforcement |
 | `POST` | `/api/orders/{id}/dispatch` | Owning `RESTAURANT`, `ADMIN` | Re-publishes `OrderReadyEvent` for an unassigned `READY` order (`202 Accepted`) |
+| `POST` | `/api/orders/{id}/cancel` | Owning `CUSTOMER`, owning `RESTAURANT`, `ADMIN` | Idempotent cancellation (`RIDER` forbidden). Expires `PENDING` offers, releases assigned rider capacity once, and moves `PAID` orders to `REFUND_PENDING` (no automatic refund). |
 | `GET` | `/api/orders/{id}/track` | Owning `CUSTOMER`, `ADMIN` | SSE stream (`text/event-stream;charset=UTF-8`) with initial snapshot, status/rider/ETA updates, and offline events |
 | `POST` | `/api/riders/{id}/location` | `RIDER` (own ID only) | Updates Redis GEO coordinates and refreshes 60-second online TTL |
 | `GET` | `/api/riders/{id}/offers` | `RIDER` (own ID only) | Lists active pending dispatch offers (`{"offers":[{"offer_id":"...","order_id":"..."}]}`) |
@@ -222,11 +230,11 @@ npm run build
 
 - Stateless JWT Bearer authentication (`SessionCreationPolicy.STATELESS`); missing or invalid JWTs return `401 Unauthorized`.
 - Roles: `CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN`.
-- Public registration (`POST /api/auth/register`) creates `CUSTOMER` accounts only; there is no automatic admin seeding mechanism.
+- Public registration (`POST /api/auth/register`) allows `CUSTOMER`, `RESTAURANT`, and `RIDER` only; `ADMIN` and invalid roles are rejected with `400 Bad Request`. Registering a `RIDER` automatically creates a `rider_dispatch_profiles` row in the same transaction using `DISPATCH_DEFAULT_RIDER_CAPACITY`. There is no automatic admin seeding mechanism.
 - Ownership checks prevent cross-tenant access:
-  - Customers can track (`GET /api/orders/{id}/track`) and ask support about (`POST /api/support/ask`) only their own orders (`ADMIN` may access any order and must supply `orderId` explicitly to `/api/support/ask`).
-  - Riders can update only their own location and view/accept/reject only their own offers.
-  - Restaurants can update only their own pickup location and dispatch/accept/ready only their own orders.
+  - Customers can view, cancel (`PLACED` only), track (`GET /api/orders/{id}/track`), and ask support about (`POST /api/support/ask`) only their own orders (`ADMIN` may access any order and must supply `orderId` explicitly to `/api/support/ask`).
+  - Riders can update only their own location and view/accept/reject only their own offers. They cannot cancel orders (`403 Forbidden`).
+  - Restaurants can update only their own pickup location and dispatch/accept/ready/cancel (when unassigned) only their own orders.
 - Identity is always derived from the authenticated JWT (`CustomUserDetails`), never from request body fields like `customerId`, `userId`, or `role`.
 
 ## Order Lifecycle & Payment-First Acceptance
@@ -239,9 +247,26 @@ npm run build
 | `PICKED_UP` | `DELIVERED` | Assigned `RIDER` (atomically decrements `active_order_count`) |
 
 - Unpaid `PLACED → ACCEPTED` transitions via `POST /api/orders/{id}/status` are rejected.
-- `CUSTOMER` and `ADMIN` cannot update order status directly (`403 Forbidden`).
+- `CUSTOMER` and `ADMIN` cannot update order status directly via `POST /api/orders/{id}/status` (`403 Forbidden`).
 - Invalid transitions, backwards transitions, or updates to `DELIVERED` / `CANCELLED` orders return `409 Conflict`.
 - Concurrent status updates trigger optimistic-locking conflict detection (`409 Conflict`).
+
+### Order Cancellation (`POST /api/orders/{id}/cancel`)
+
+Optional request body: `{ "reason": "..." }` (max 500 characters). Identity and role always come from the authenticated JWT.
+
+| Role | Allowed Statuses | Additional Rules |
+| --- | --- | --- |
+| `CUSTOMER` | `PLACED` | Own orders only |
+| `RESTAURANT` | `PLACED`, `ACCEPTED`, `READY` | Own orders only, and only when `assigned_rider_id IS NULL` |
+| `ADMIN` | Any non-`DELIVERED` | May cancel assigned `PICKED_UP` orders |
+| `RIDER` | None | Always `403 Forbidden` |
+
+- **Idempotency**: repeating cancellation on an already-`CANCELLED` order returns HTTP `200` with `alreadyCancelled: true`, `expiredOfferCount: 0`, and `capacityReleased: false`, without emitting duplicate events or decrementing rider capacity twice.
+- **Offer expiration & capacity release**: locks `PENDING` `rider_offers` ordered by ID first and then locks `orders` (`SELECT ... FOR UPDATE`), matching `DispatchServiceImpl.acceptOffer`. Pending offers become `EXPIRED` with UTC `respondedAt`. If a rider was assigned, `active_order_count` is atomically decremented once and `RiderCapacityReleasedEvent` triggers redispatch after commit.
+- **`REFUND_PENDING` (no automated refund)**: cancelling an already-`PAID` order transitions `payment_status` from `PAID` to `REFUND_PENDING` (`refundRequired: true`) with an explicit message that the refund has **not** been completed. No payment provider refund API is called automatically.
+- **Late payment webhooks**: `PaymentWebhookServiceImpl` checks `orders.status == CANCELLED` under `SELECT ... FOR UPDATE` and records late `payment.succeeded` webhooks as `IGNORED` without reopening or accepting the cancelled order.
+- **SSE cleanup**: publishes `OrderStatusChangedEvent(CANCELLED)` inside the transaction so `AFTER_COMMIT` notifies and closes active SSE tracking streams.
 
 ## Rider Location & Automatic Dispatch (M3 / M4)
 
@@ -256,6 +281,13 @@ npm run build
   - Offers expire after `DISPATCH_OFFER_EXPIRY_SECONDS` (default `30` seconds). `OfferExpiryScheduler` sweeps every `DISPATCH_EXPIRY_SWEEP_INTERVAL_MS` (default `5000` ms).
   - Accepting an offer atomically checks expiry, locks `rider_offers` and `orders` (`SELECT ... FOR UPDATE`), reserves capacity via conditional SQL `UPDATE`, marks the offer `ACCEPTED`, and assigns `orders.assigned_rider_id`.
   - Rejecting or expiring an offer publishes a fallback `OrderReadyEvent` for the next eligible rider.
+- **Automatic Redispatch (Periodic Sweeper + Capacity Release)**:
+  - `UnassignedOrderRedispatchScheduler` periodically queries bounded batches of unassigned `READY` orders with no active `PENDING` offer (`DISPATCH_REDISPATCH_INTERVAL_MS`, default `15000` ms; `DISPATCH_REDISPATCH_BATCH_SIZE`, default `50`; per-order in-memory cooldown `DISPATCH_REDISPATCH_COOLDOWN_SECONDS`, default `15` s).
+  - `CapacityReleaseRedispatchListener` triggers bounded redispatch (`DISPATCH_CAPACITY_RELEASE_BATCH_SIZE`, default `20`, bypassing per-order cooldown) **after commit** when an order reaches `DELIVERED` or when cancelling an assigned order publishes `RiderCapacityReleasedEvent`.
+  - Both paths delegate to `DispatchServiceImpl.processOrderReady()` as the single assignment authority and swallow broker exceptions so delivery/cancellation commits are never rolled back.
+- **Frontend Rider Operations (`/riders`)**:
+  - `useRiderHeartbeat` automatically posts `POST /api/riders/{id}/location` every 5 seconds while sharing is enabled (stopping cleanly on Stop, sign-out, user change, or unmount, with overlap prevention and geolocation error handling).
+  - Pending dispatch offers are automatically polled every 5 seconds via `GET /api/riders/{id}/offers` with overlap prevention and unmount cleanup.
 
 ## Live Order Tracking & ETA (M5)
 
@@ -295,8 +327,9 @@ npm run build
 - **Idempotency & atomicity**: `payment_webhook_events.event_id` has a DB `UNIQUE` constraint. Duplicate valid events return HTTP `200` without re-processing. On a valid `payment.succeeded`, the service locks the order (`SELECT ... FOR UPDATE`), verifies amount with `BigDecimal.compareTo()`, sets `payment_status = PAID`, transitions `PLACED → ACCEPTED`, publishes `OrderStatusChangedEvent` (delivered to SSE after commit), and marks the webhook `PROCESSED`.
 - **Error mapping**: invalid/missing/stale signature → `401`, malformed payload → `400`, amount mismatch → `409`, unknown order → `404`. Unsupported signed event types are recorded as `IGNORED`.
 - **Local PowerShell helper scripts** (run manually from repo root when backend is running):
-  - `backend\test-payment-webhook.ps1 -OrderId <uuid> [-EventId <id>]` — reads `PAYMENT_WEBHOOK_SECRET` from root `.env`, signs raw JSON, never prints the secret or signature.
+  - `backend\test-payment-webhook.ps1 -OrderId <uuid> -Amount <decimal> [-EventId <id>]` — reads `PAYMENT_WEBHOOK_SECRET` from root `.env`, signs raw JSON with the supplied order amount, never prints the secret or signature.
   - `backend\test-invalid-payment-webhook.ps1 -OrderId <uuid>` — sends a deliberately invalid signature to verify HTTP `401` rejection.
+  - `backend\test-order-cancellation.ps1 [-OrderId <uuid>] [-Email <email>] [-Reason <text>]` — prompts securely via `Read-Host -AsSecureString`, verifies ownership/`PLACED`/`PENDING`, calls `POST /api/orders/{id}/cancel` twice to check idempotency, prints safe fields only, and runs read-only PostgreSQL post-verification.
 
 ## AI-Powered Customer Support (M7)
 
@@ -317,7 +350,7 @@ npm run build
 ## Environment Variables
 
 All required variables are listed in [.env.example](.env.example). Optional tuned defaults in `backend/src/main/resources/application.yml` include:
-- **Dispatch**: `DISPATCH_SEARCH_RADIUS_KM` (`5.0`), `DISPATCH_MAX_CANDIDATES` (`20`), `DISPATCH_OFFER_EXPIRY_SECONDS` (`30`), `DISPATCH_DEFAULT_RIDER_CAPACITY` (`1`), `DISPATCH_EXPIRY_SWEEP_INTERVAL_MS` (`5000`).
+- **Dispatch**: `DISPATCH_SEARCH_RADIUS_KM` (`5.0`), `DISPATCH_MAX_CANDIDATES` (`20`), `DISPATCH_OFFER_EXPIRY_SECONDS` (`30`), `DISPATCH_DEFAULT_RIDER_CAPACITY` (`1`), `DISPATCH_EXPIRY_SWEEP_INTERVAL_MS` (`5000`), `DISPATCH_REDISPATCH_INTERVAL_MS` (`15000`), `DISPATCH_REDISPATCH_COOLDOWN_SECONDS` (`15`), `DISPATCH_REDISPATCH_BATCH_SIZE` (`50`), `DISPATCH_CAPACITY_RELEASE_BATCH_SIZE` (`20`).
 - **Tracking / ETA**: `TRACKING_ETA_ROAD_FACTOR` (`1.3`), `TRACKING_ETA_AVERAGE_SPEED_KMH` (`25.0`), `TRACKING_ETA_PICKUP_BUFFER_MINUTES` (`2`), `TRACKING_ETA_ARRIVAL_THRESHOLD_KM` (`0.1`), `TRACKING_SSE_TIMEOUT_MS` (`1800000`), `TRACKING_HEARTBEAT_INTERVAL_MS` (`15000`), `TRACKING_OFFLINE_CHECK_INTERVAL_MS` (`10000`).
 - **Support**: `SUPPORT_AI_ENABLED` (`false`), `SUPPORT_AI_API_URL`, `SUPPORT_AI_API_KEY`, `SUPPORT_AI_MODEL`, `SUPPORT_AI_TIMEOUT_MS` (`5000`), `SUPPORT_KITCHEN_PREP_DELAY_MINUTES` (`20`), `SUPPORT_DISPATCH_WAIT_DELAY_MINUTES` (`5`), `SUPPORT_PICKUP_DELAY_MINUTES` (`10`), `SUPPORT_DELIVERY_DELAY_MINUTES` (`30`).
 - **Actuator**: `ACTUATOR_HEALTH_DETAILS` (`never`).
@@ -335,9 +368,12 @@ No live deployment is configured or claimed in this repository. When deploying:
 
 ## Known Limitations
 
-- **Single-instance SSE hub**: `OrderTrackingHub` stores active emitters in process memory; horizontal scaling requires external event fan-out.
+- **Single-instance SSE hub**: `OrderTrackingHub` stores active emitters in process memory; horizontal scaling requires external event fan-out (e.g., Redis Pub/Sub).
+- **In-memory redispatch cooldown**: `lastRedispatchAttemptByOrder` in `DispatchServiceImpl` is stored in a per-JVM `ConcurrentHashMap`; it resets on restart and is not shared across multiple instances (DB locks and partial unique indexes still prevent duplicate offers/assignments).
+- **No automated refund provider integration**: cancelling a `PAID` order sets `payment_status = REFUND_PENDING` only; actual refund execution requires manual or future provider processing.
 - **No TTL on Redis GEO set**: `tomato:riders:locations` members persist after the 60-second `last-seen` key expires until lazily pruned by `findNearbyOnlineRiders()`.
-- **No automated admin provisioning**: `POST /api/auth/register` creates `CUSTOMER` users only; local `ADMIN` accounts require manual BCrypt password hashing and database insertion.
-- **No admin order-status override or customer cancellation endpoint**: cancellation rules remain separate and `ADMIN` cannot force status transitions via `POST /api/orders/{id}/status`.
+- **No automated admin provisioning**: public registration allows `CUSTOMER`, `RESTAURANT`, and `RIDER` only; local `ADMIN` accounts require manual BCrypt password hashing and database insertion.
+- **No `GET /api/orders` list endpoint or Cancel Order UI button**: the frontend dashboard/orders pages rely on client-side recent-order history and manual UUID lookup, and cancellation is currently exposed only via the REST API.
 - **No live LLM verification**: external LLM integration is disabled by default and covered only by mocked HTTP tests.
-- **No Testcontainers**: backend tests use Spring Boot slices, Mockito, and in-memory simulation for concurrency tests.
+- **No Testcontainers or deployment manifests**: backend tests use Spring Boot slices, Mockito, and in-memory simulation for concurrency tests; no `Dockerfile` or CI workflow is currently configured.
+- **Local `EVAL_ENABLED` warning**: keep `EVAL_ENABLED=false` outside automated evaluator runs (disable it locally when not evaluating).

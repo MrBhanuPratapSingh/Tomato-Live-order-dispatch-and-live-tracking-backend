@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -151,7 +152,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
         }
 
         Instant nowInstant = clock.instant();
-        LocalDateTime now = LocalDateTime.ofInstant(nowInstant, clock.getZone());
+        LocalDateTime now = LocalDateTime.ofInstant(nowInstant, ZoneOffset.UTC);
 
         if (order.getStatus() == OrderStatus.CANCELLED) {
             PaymentWebhookEvent ignored = new PaymentWebhookEvent(
@@ -245,7 +246,7 @@ public class PaymentWebhookServiceImpl implements PaymentWebhookService {
                 if (existingOpt.isPresent()) {
                     return duplicateResponse(eventId, eventType, existingOpt.get().getOrderId());
                 }
-                LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), clock.getZone());
+                LocalDateTime now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
                 PaymentWebhookEvent ignored = new PaymentWebhookEvent(
                         eventId,
                         eventType,

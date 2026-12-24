@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiClient, configureApiAuth } from '../api/client.js';
+import { clearLegacyRecentOrders } from '../utils/recentOrders.js';
 
 const AUTH_STORAGE_KEY = 'tomato_live_auth';
 
@@ -35,10 +36,21 @@ function saveStoredAuth(session) {
 }
 
 export function AuthProvider({ children }) {
-  const [session, setSession] = useState(() => loadStoredAuth());
+  const [session, setSession] = useState(() => {
+    clearLegacyRecentOrders();
+    return loadStoredAuth();
+  });
   const [authNotice, setAuthNotice] = useState(null);
+  const tokenRef = useRef(session?.accessToken || null);
+  const unauthorizedHandlerRef = useRef(null);
+
+  // Keep the token ref and axios auth adapter wired synchronously before child effects run,
+  // avoiding unauthenticated 401 races on initial page refresh with a stored session.
+  tokenRef.current = session?.accessToken || null;
 
   const logout = useCallback((notice = null) => {
+    clearLegacyRecentOrders();
+    tokenRef.current = null;
     setSession(null);
     saveStoredAuth(null);
     setAuthNotice(notice);
@@ -50,6 +62,16 @@ export function AuthProvider({ children }) {
     },
     [logout]
   );
+
+  unauthorizedHandlerRef.current = handleAuthExpired;
+  const authConfiguredRef = useRef(false);
+  if (!authConfiguredRef.current) {
+    configureApiAuth({
+      getToken: () => tokenRef.current,
+      onUnauthorized: (message) => unauthorizedHandlerRef.current?.(message),
+    });
+    authConfiguredRef.current = true;
+  }
 
   const login = useCallback(async (email, password) => {
     const response = await apiClient.post('/api/auth/login', {
@@ -68,6 +90,8 @@ export function AuthProvider({ children }) {
       email: data.email,
       role: data.role,
     };
+    clearLegacyRecentOrders();
+    tokenRef.current = nextSession.accessToken;
     setSession(nextSession);
     saveStoredAuth(nextSession);
     setAuthNotice(null);
@@ -76,10 +100,10 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     configureApiAuth({
-      getToken: () => session?.accessToken || null,
-      onUnauthorized: handleAuthExpired,
+      getToken: () => tokenRef.current,
+      onUnauthorized: (message) => unauthorizedHandlerRef.current?.(message),
     });
-  }, [session, handleAuthExpired]);
+  }, []);
 
   const value = useMemo(
     () => ({

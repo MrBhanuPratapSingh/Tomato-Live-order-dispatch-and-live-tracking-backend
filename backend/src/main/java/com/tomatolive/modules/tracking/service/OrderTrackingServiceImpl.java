@@ -14,7 +14,7 @@ import com.tomatolive.modules.tracking.dto.RiderCoordinateDto;
 import com.tomatolive.security.CustomUserDetails;
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -116,9 +116,9 @@ public class OrderTrackingServiceImpl implements OrderTrackingService {
         );
 
         Instant now = clock.instant();
-        // Order.updatedAt is stored as LocalDateTime set via LocalDateTime.now() (JVM default zone).
+        // Order.updatedAt is stored as UTC LocalDateTime.
         Instant updatedAt = order.getUpdatedAt() != null
-                ? order.getUpdatedAt().atZone(ZoneId.systemDefault()).toInstant()
+                ? order.getUpdatedAt().toInstant(ZoneOffset.UTC)
                 : now;
 
         return new OrderTrackingSnapshot(

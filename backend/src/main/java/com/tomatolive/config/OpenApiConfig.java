@@ -15,7 +15,7 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("Tomato Live API")
                         .version("0.1.0")
-                        .description("Order Dispatch and Live Tracking Backend - Phase 1 Foundation")
+                        .description("Order Dispatch and Live Tracking Backend (Modular Monolith)")
                         .contact(new Contact().name("Tomato Live Engineering")));
     }
 }

@@ -351,6 +351,7 @@ class TrackingEventsAfterCommitTest {
                 OrderDispatchEventPublisher dispatchEventPublisher,
                 org.springframework.context.ApplicationEventPublisher applicationEventPublisher,
                 RiderDispatchProfileRepository profileRepository,
+                RiderOfferRepository offerRepository,
                 RestaurantLocationRepository restaurantLocationRepository,
                 RecordingTransactionManager txManager
         ) {
@@ -361,6 +362,7 @@ class TrackingEventsAfterCommitTest {
                     dispatchEventPublisher,
                     applicationEventPublisher,
                     profileRepository,
+                    offerRepository,
                     restaurantLocationRepository,
                     txManager
             );

@@ -21,7 +21,7 @@ flowchart LR
         SUP
     end
 
-    API --> PG[("PostgreSQL 16 + PostGIS<br/>Flyway V1–V6")]
+    API --> PG[("PostgreSQL 16 + PostGIS<br/>Flyway V1–V7")]
     API --> REDIS[("Redis 7<br/>GEO + 60s last-seen TTL")]
     API --> MQ[("RabbitMQ 3.13<br/>dispatch exchange + DLQ")]
 ```
@@ -30,7 +30,7 @@ flowchart LR
 
 | Component | Technology | Responsibility |
 | --- | --- | --- |
-| `frontend/` | React 19, Vite 6, Tailwind CSS 4, React Router 7, Leaflet 1.9 / React Leaflet 5, Axios, Vitest | Auth context (`/login`), order tracking lookup (`/`), live SSE + map tracking page (`/orders/:orderId/track`). |
+| `frontend/` | React 19, Vite 6, Tailwind CSS 4, React Router 7, Leaflet 1.9 / React Leaflet 5, Axios, Vitest | Auth context (`/login`, `/register`), dashboard (`/`), orders (`/orders`), tracking hub (`/tracking`), live SSE + map tracking (`/orders/:orderId/track`), rider heartbeat & offer polling (`/riders`), AI support (`/support`). |
 | `backend/` | Java 17, Spring Boot 3.4.5, Maven | Stateless REST API, SSE streaming, Flyway migrations, Spring Security JWT, RabbitMQ consumer, schedulers, OpenAPI (`/docs`). |
 | PostgreSQL + PostGIS | `postgis/postgis:16-3.4` | Source of truth for users, orders, idempotency keys, rider capacity, dispatch offers, restaurant coordinates, and payment webhook events. |
 | Redis | `redis:7-alpine` | Live rider coordinates (`GEO`) and 60-second online presence TTL via `StringRedisTemplate` (plus configured `RedisTemplate<String, Object>`). |
@@ -58,18 +58,18 @@ backend/src/main/java/com/tomatolive/
 │   ├── CustomUserDetailsService.java
 │   └── controller/JwtTestController.java  # Internal security-test route (/api/test/protected)
 └── modules/
-    ├── auth/                         # Registration, login, PasswordService (BCrypt)
-    ├── order/                        # Order lifecycle, idempotency keys, optimistic locking
+    ├── auth/                         # Role-aware registration (CUSTOMER/RESTAURANT/RIDER), login, BCrypt
+    ├── order/                        # Order lifecycle, idempotency keys, optimistic locking, cancellation
     ├── rider/                        # Redis GEO updates, single-location & read-only nearby queries
     ├── restaurant/                   # Restaurant pickup coordinates
-    ├── dispatch/                     # RabbitMQ listener, offers, capacity locking, expiry scheduler
+    ├── dispatch/                     # RabbitMQ listener, offers, capacity locking, expiry & redispatch schedulers
     ├── tracking/                     # Events, ETA calculator, SSE hub, listeners, scheduler, controller
     ├── payment/                      # HMAC verifier, webhook event ledger, webhook service/controller
     ├── support/                      # Read-only tools, DelayReasonClassifier, deterministic + LLM generators
     └── eval/                         # Conditional POST /api/eval/actors (EVAL_ENABLED=true only)
 ```
 
-## Database Schema & Relationships (Flyway V1–V6)
+## Database Schema & Relationships (Flyway V1–V7)
 
 | Migration | Schema Changes |
 | --- | --- |
@@ -79,6 +79,7 @@ backend/src/main/java/com/tomatolive/
 | `V4__create_dispatch_tables.sql` | Adds `orders.assigned_rider_id`; creates `rider_dispatch_profiles` and `rider_offers` with partial unique indexes and capacity `CHECK` constraint |
 | `V5__create_restaurant_locations_table.sql` | `restaurant_locations` (`restaurant_id` PK/FK, `latitude`, `longitude`) |
 | `V6__add_payment_status_and_webhook_events.sql` | Adds `orders.payment_status` (`PENDING`/`PAID` default `PENDING`); creates `payment_webhook_events` (`UNIQUE event_id`, status `CHECK`, indexes) |
+| `V7__add_refund_pending_payment_status.sql` | Expands `chk_orders_payment_status` to allow `PENDING`, `PAID`, and `REFUND_PENDING` (tracks pending refund action after cancelling a `PAID` order) |
 
 ```mermaid
 erDiagram
@@ -111,6 +112,7 @@ erDiagram
   - `POST /api/support/ask` → `CUSTOMER` (own/latest order) or `ADMIN` (explicit `orderId` required)
   - `POST /api/orders/*/status` → `RESTAURANT` (owning) or `RIDER` (assigned)
   - `POST /api/orders/*/dispatch` → `RESTAURANT` (owning) or `ADMIN`
+  - `POST /api/orders/*/cancel` → `CUSTOMER` (own `PLACED`), `RESTAURANT` (own unassigned `PLACED`/`ACCEPTED`/`READY`), or `ADMIN` (non-`DELIVERED`); `RIDER` forbidden (`403`)
   - `POST /api/riders/*/location`, `GET /api/riders/*/offers`, `POST /api/riders/*/offers/*/accept`, `POST /api/riders/*/offers/*/reject` → `RIDER` (own ID only)
   - `PUT /api/restaurants/*/location` → `RESTAURANT` (own ID only)
   - All other routes → `authenticated()`
@@ -144,6 +146,7 @@ sequenceDiagram
 - Unsupported signed event types are persisted as `IGNORED`.
 - Sequential and concurrent duplicates are serialized by the `UNIQUE (event_id)` constraint and `SELECT ... FOR UPDATE`, returning HTTP `200` without re-processing.
 - `OrderServiceImpl` enforces the same payment-first rule: a restaurant cannot transition an unpaid `PLACED` order to `ACCEPTED`.
+- Late `payment.succeeded` webhooks arriving after an order is `CANCELLED` are recorded as `IGNORED` under `SELECT ... FOR UPDATE` and never reopen or accept the order.
 
 ### 2. Rider Location Tracking (M3)
 
@@ -174,8 +177,18 @@ flowchart LR
   - `uk_rider_offers_order_rider` (`UNIQUE (order_id, rider_id)`) prevents re-offering to the same rider.
 - **Atomic capacity reservation**: conditional `UPDATE rider_dispatch_profiles SET active_order_count = active_order_count + 1 WHERE rider_id = :riderId AND active_order_count < max_capacity`, backed by a DB `CHECK` constraint.
 - **Optimistic locking**: `@Version` on `orders` and `rider_offers`.
-- **Capacity release**: transitioning an assigned order to `DELIVERED` atomically decrements `active_order_count`.
+- **Capacity release & automatic redispatch**:
+  - Transitioning an assigned order to `DELIVERED` atomically decrements `active_order_count`.
+  - Cancelling an assigned order (`POST /api/orders/{id}/cancel`) atomically decrements `active_order_count` once and publishes `RiderCapacityReleasedEvent`.
+  - `CapacityReleaseRedispatchListener` (`@TransactionalEventListener(AFTER_COMMIT)`) triggers bounded redispatch (`batch-size: 20`, cooldown `0`) on `OrderStatusChangedEvent(DELIVERED)` and `RiderCapacityReleasedEvent` (never on `OrderStatusChangedEvent(CANCELLED)` itself, avoiding duplicate triggers).
+  - `UnassignedOrderRedispatchScheduler` periodically sweeps bounded batches of unassigned `READY` orders with no active `PENDING` offer (default `15s` interval, batch `50`, per-order in-memory cooldown `15s`).
+  - Both paths delegate to `DispatchServiceImpl.processOrderReady()` as the single assignment authority.
 - **After-commit hook**: accepting an offer publishes `OrderRiderAssignedEvent` (delivered to SSE only after commit).
+- **Order cancellation lock ordering**: `OrderServiceImpl.cancelOrder` locks `PENDING` `rider_offers` (`ORDER BY o.id ASC`, `PESSIMISTIC_WRITE`) before locking `orders` (`findByIdForUpdate`), matching `DispatchServiceImpl.acceptOffer` to stay deadlock-free.
+  - Role rules: `CUSTOMER` (own `PLACED`), `RESTAURANT` (own unassigned `PLACED`/`ACCEPTED`/`READY`), `ADMIN` (non-`DELIVERED`), `RIDER` (`403`).
+  - Repeat cancels are idempotent (`alreadyCancelled = true`, no duplicate events or capacity decrements).
+  - `PAID` orders move to `REFUND_PENDING` (`refundRequired = true`); no automatic refund provider call is made.
+  - Live authenticated verification via `backend/test-order-cancellation.ps1` confirmed HTTP `200` (`CANCELLED`) on the first call, HTTP `200` (`alreadyCancelled: true`) on the repeat call, and unchanged unrelated orders, total offers, and rider capacity in PostgreSQL.
 - Poison messages route to `tomato.dispatch.order-ready.dlq` via `tomato.dispatch.dlx`.
 
 ### 4. Live Order Tracking (SSE) & ETA (M5)
@@ -231,6 +244,7 @@ flowchart LR
 | Modular monolith | Simple local dev, single transactional boundary, low operational overhead | Requires discipline to preserve module boundaries |
 | SSE over WebSockets | Unidirectional server → client updates over standard HTTP; fits `fetch()` + Bearer JWT cleanly | No client-to-server streaming on the same socket |
 | In-process `OrderTrackingHub` | Zero extra broker infrastructure for a single-instance deployment | Not horizontally scalable without Redis Pub/Sub or similar fan-out |
+| In-memory redispatch cooldown (`ConcurrentHashMap`) | Prevents rapid retry loops with zero schema changes | Resets on restart and is per-JVM (DB locks/uniqueness still prevent duplicates) |
 | Redis GEO + 60s last-seen key (no DB GPS history) | Low latency and zero write amplification on PostgreSQL | `tomato:riders:locations` has no TTL and relies on lazy pruning during dispatch searches |
 | PostgreSQL row locks & partial unique indexes | Correctness across restarts and multiple dispatch consumers | Slight lock contention per order (acceptable for order-level granularity) |
 | Payment-first state machine + raw-body HMAC | Prevents unpaid order acceptance, tampering, and replay attacks | Requires accurate server clock sync within `±PAYMENT_WEBHOOK_TOLERANCE_SECONDS` |
@@ -239,9 +253,11 @@ flowchart LR
 
 ## Known Limitations
 
-- Single-instance in-memory SSE hub (no multi-instance fan-out).
-- No automated admin seeding or admin order-status override endpoint.
-- Customer cancellation workflow is not exposed via `POST /api/orders/{id}/status`.
+- Single-instance in-memory SSE event hub (`OrderTrackingHub` — no multi-instance fan-out).
+- In-memory redispatch cooldown map (`lastRedispatchAttemptByOrder` in `DispatchServiceImpl`) resets on restart and is not shared across instances.
+- No automated refund provider integration (`PAID → REFUND_PENDING` tracks refund liability only).
+- No automated admin seeding or admin order-status override endpoint (`POST /api/orders/{id}/status`).
+- No `GET /api/orders` list endpoint and no Cancel Order button in the frontend UI yet.
 - Local `docker-compose.yml` Redis runs without `--requirepass`; `REDIS_PASSWORD` must stay empty locally.
-- External LLM provider integration is verified with mocked HTTP tests only (`SUPPORT_AI_ENABLED=false` by default).
-- No Testcontainers configured in `backend/pom.xml`.
+- External LLM live provider integration has not been verified (`SUPPORT_AI_ENABLED=false` by default; mocked HTTP tests only).
+- No Testcontainers configured in `backend/pom.xml`, and no `Dockerfile` / CI workflow yet.

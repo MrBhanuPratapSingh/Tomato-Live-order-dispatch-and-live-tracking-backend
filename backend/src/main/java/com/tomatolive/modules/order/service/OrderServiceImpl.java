@@ -3,11 +3,17 @@ package com.tomatolive.modules.order.service;
 import com.tomatolive.modules.auth.entity.AppUser;
 import com.tomatolive.modules.auth.entity.UserRole;
 import com.tomatolive.modules.auth.repository.AppUserRepository;
+import com.tomatolive.modules.dispatch.entity.RiderOffer;
+import com.tomatolive.modules.dispatch.enums.OfferStatus;
 import com.tomatolive.modules.dispatch.event.OrderReadyEvent;
+import com.tomatolive.modules.dispatch.event.RiderCapacityReleasedEvent;
 import com.tomatolive.modules.dispatch.exception.MissingRestaurantLocationException;
 import com.tomatolive.modules.dispatch.exception.OrderAlreadyAssignedException;
 import com.tomatolive.modules.dispatch.messaging.OrderDispatchEventPublisher;
 import com.tomatolive.modules.dispatch.repository.RiderDispatchProfileRepository;
+import com.tomatolive.modules.dispatch.repository.RiderOfferRepository;
+import com.tomatolive.modules.order.dto.CancelOrderRequest;
+import com.tomatolive.modules.order.dto.CancelOrderResponse;
 import com.tomatolive.modules.order.dto.CreateOrderRequest;
 import com.tomatolive.modules.order.dto.OrderResponse;
 import com.tomatolive.modules.order.dto.RedispatchResponse;
@@ -34,17 +40,21 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
@@ -89,9 +99,37 @@ public class OrderServiceImpl implements OrderService {
     private final OrderDispatchEventPublisher dispatchEventPublisher;
     private final ApplicationEventPublisher applicationEventPublisher;
     private final RiderDispatchProfileRepository riderDispatchProfileRepository;
+    private final RiderOfferRepository riderOfferRepository;
     private final RestaurantLocationRepository restaurantLocationRepository;
     private final TransactionTemplate writeTransactionTemplate;
     private final TransactionTemplate readNewTransactionTemplate;
+    private final Clock clock;
+
+    @Autowired
+    public OrderServiceImpl(
+            OrderRepository orderRepository,
+            OrderIdempotencyKeyRepository idempotencyKeyRepository,
+            AppUserRepository appUserRepository,
+            OrderDispatchEventPublisher dispatchEventPublisher,
+            ApplicationEventPublisher applicationEventPublisher,
+            RiderDispatchProfileRepository riderDispatchProfileRepository,
+            RiderOfferRepository riderOfferRepository,
+            RestaurantLocationRepository restaurantLocationRepository,
+            PlatformTransactionManager transactionManager
+    ) {
+        this(
+                orderRepository,
+                idempotencyKeyRepository,
+                appUserRepository,
+                dispatchEventPublisher,
+                applicationEventPublisher,
+                riderDispatchProfileRepository,
+                riderOfferRepository,
+                restaurantLocationRepository,
+                transactionManager,
+                Clock.systemUTC()
+        );
+    }
 
     public OrderServiceImpl(
             OrderRepository orderRepository,
@@ -100,8 +138,10 @@ public class OrderServiceImpl implements OrderService {
             OrderDispatchEventPublisher dispatchEventPublisher,
             ApplicationEventPublisher applicationEventPublisher,
             RiderDispatchProfileRepository riderDispatchProfileRepository,
+            RiderOfferRepository riderOfferRepository,
             RestaurantLocationRepository restaurantLocationRepository,
-            PlatformTransactionManager transactionManager
+            PlatformTransactionManager transactionManager,
+            Clock clock
     ) {
         this.orderRepository = orderRepository;
         this.idempotencyKeyRepository = idempotencyKeyRepository;
@@ -109,7 +149,9 @@ public class OrderServiceImpl implements OrderService {
         this.dispatchEventPublisher = dispatchEventPublisher;
         this.applicationEventPublisher = applicationEventPublisher;
         this.riderDispatchProfileRepository = riderDispatchProfileRepository;
+        this.riderOfferRepository = riderOfferRepository;
         this.restaurantLocationRepository = restaurantLocationRepository;
+        this.clock = clock;
 
         this.writeTransactionTemplate = new TransactionTemplate(transactionManager);
         this.writeTransactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
@@ -287,7 +329,7 @@ public class OrderServiceImpl implements OrderService {
                 if (targetStatus == OrderStatus.DELIVERED && updatedOrder.getAssignedRiderId() != null) {
                     riderDispatchProfileRepository.tryDecrementActiveOrders(
                             updatedOrder.getAssignedRiderId(),
-                            LocalDateTime.now()
+                            nowUtc()
                     );
                 }
 
@@ -296,7 +338,7 @@ public class OrderServiceImpl implements OrderService {
                 applicationEventPublisher.publishEvent(new OrderStatusChangedEvent(
                         updatedOrder.getId(),
                         updatedOrder.getStatus(),
-                        Instant.now()
+                        clock.instant()
                 ));
 
                 return OrderResponse.from(updatedOrder);
@@ -321,7 +363,7 @@ public class OrderServiceImpl implements OrderService {
                         response.getRestaurantId(),
                         location.getLatitude(),
                         location.getLongitude(),
-                        Instant.now()
+                        clock.instant()
                 );
                 try {
                     dispatchEventPublisher.publishOrderReady(event);
@@ -368,7 +410,7 @@ public class OrderServiceImpl implements OrderService {
         RestaurantLocation location = restaurantLocationRepository.findById(order.getRestaurantId())
                 .orElseThrow(() -> new MissingRestaurantLocationException(order.getRestaurantId()));
 
-        Instant requestedAt = Instant.now();
+        Instant requestedAt = clock.instant();
         OrderReadyEvent event = new OrderReadyEvent(
                 order.getId(),
                 order.getRestaurantId(),
@@ -386,6 +428,172 @@ public class OrderServiceImpl implements OrderService {
                 "Dispatch retry accepted and queued for asynchronous processing.",
                 requestedAt
         );
+    }
+
+    @Override
+    public CancelOrderResponse cancelOrder(
+            CustomUserDetails actor,
+            UUID orderId,
+            CancelOrderRequest request
+    ) {
+        if (actor == null || actor.getUserId() == null) {
+            throw new AccessDeniedException("Authenticated principal is required.");
+        }
+        if (orderId == null) {
+            throw new IllegalArgumentException("Order ID must not be null.");
+        }
+
+        boolean isCustomer = hasRole(actor, ROLE_CUSTOMER);
+        boolean isRestaurant = hasRole(actor, ROLE_RESTAURANT);
+        boolean isAdmin = hasRole(actor, ROLE_ADMIN);
+
+        // Least-privilege policy: RIDER accounts are never allowed to cancel orders.
+        if (!isAdmin && !isCustomer && !isRestaurant) {
+            throw new AccessDeniedException("You do not have permission to cancel orders.");
+        }
+
+        Instant nowInstant = clock.instant();
+        LocalDateTime nowUtc = LocalDateTime.ofInstant(nowInstant, ZoneOffset.UTC);
+
+        try {
+            return writeTransactionTemplate.execute(txStatus -> {
+                // Deadlock-free lock order matching DispatchServiceImpl.acceptOffer:
+                // lock PENDING rider_offers first (ordered by ID), then lock orders FOR UPDATE.
+                List<RiderOffer> pendingOffers =
+                        riderOfferRepository.findByOrderIdAndStatusForUpdate(orderId, OfferStatus.PENDING);
+
+                Order order = orderRepository.findByIdForUpdate(orderId)
+                        .orElseThrow(() -> new OrderNotFoundException(orderId));
+
+                UUID actorId = actor.getUserId();
+                boolean ownsAsCustomer = isCustomer && actorId.equals(order.getCustomerId());
+                boolean ownsAsRestaurant = isRestaurant && actorId.equals(order.getRestaurantId());
+                if (!isAdmin && !ownsAsCustomer && !ownsAsRestaurant) {
+                    throw new AccessDeniedException("You do not have permission to cancel this order.");
+                }
+
+                // Idempotent repeat cancellation: never emit duplicate events or decrement capacity twice.
+                if (order.getStatus() == OrderStatus.CANCELLED) {
+                    boolean refundPending = order.getPaymentStatus() == PaymentStatus.REFUND_PENDING;
+                    return new CancelOrderResponse(
+                            order.getId(),
+                            OrderStatus.CANCELLED,
+                            order.getPaymentStatus(),
+                            order.getAssignedRiderId(),
+                            true,
+                            0,
+                            false,
+                            refundPending,
+                            refundPending
+                                    ? "Order is already cancelled. Payment refund is pending manual or provider processing and has not been completed."
+                                    : "Order is already cancelled.",
+                            nowInstant
+                    );
+                }
+
+                OrderStatus currentStatus = order.getStatus();
+                if (currentStatus == OrderStatus.DELIVERED) {
+                    throw new InvalidOrderStatusTransitionException(currentStatus, OrderStatus.CANCELLED);
+                }
+
+                if (!isAdmin) {
+                    if (ownsAsCustomer && currentStatus != OrderStatus.PLACED) {
+                        throw new InvalidOrderStatusTransitionException(
+                                "Customers can cancel orders only while in PLACED status (current status: '"
+                                        + currentStatus + "')."
+                        );
+                    }
+                    if (ownsAsRestaurant) {
+                        boolean restaurantAllowedStatus = currentStatus == OrderStatus.PLACED
+                                || currentStatus == OrderStatus.ACCEPTED
+                                || currentStatus == OrderStatus.READY;
+                        if (!restaurantAllowedStatus) {
+                            throw new InvalidOrderStatusTransitionException(
+                                    "Restaurants cannot cancel orders in status '" + currentStatus + "'."
+                            );
+                        }
+                        if (order.getAssignedRiderId() != null) {
+                            throw new InvalidOrderStatusTransitionException(
+                                    "Restaurants cannot cancel an order after a rider has been assigned."
+                            );
+                        }
+                    }
+                }
+
+                int expiredOfferCount = 0;
+                for (RiderOffer offer : pendingOffers) {
+                    if (offer.getStatus() == OfferStatus.PENDING) {
+                        offer.setStatus(OfferStatus.EXPIRED);
+                        offer.setRespondedAt(nowUtc);
+                        riderOfferRepository.saveAndFlush(offer);
+                        expiredOfferCount++;
+                    }
+                }
+
+                boolean refundRequired = false;
+                if (order.getPaymentStatus() == PaymentStatus.PAID) {
+                    order.setPaymentStatus(PaymentStatus.REFUND_PENDING);
+                    refundRequired = true;
+                }
+
+                UUID assignedRiderId = order.getAssignedRiderId();
+                boolean capacityReleased = false;
+                if (assignedRiderId != null) {
+                    int decremented = riderDispatchProfileRepository.tryDecrementActiveOrders(assignedRiderId, nowUtc);
+                    capacityReleased = decremented > 0;
+                }
+
+                order.setStatus(OrderStatus.CANCELLED);
+                Order updatedOrder = orderRepository.saveAndFlush(order);
+
+                // Publish inside the transaction so AFTER_COMMIT closes SSE streams only after commit.
+                applicationEventPublisher.publishEvent(new OrderStatusChangedEvent(
+                        updatedOrder.getId(),
+                        OrderStatus.CANCELLED,
+                        nowInstant
+                ));
+
+                // Separate event ensures capacity-release redispatch runs only when a unit was truly released.
+                if (capacityReleased) {
+                    applicationEventPublisher.publishEvent(new RiderCapacityReleasedEvent(
+                            updatedOrder.getId(),
+                            assignedRiderId,
+                            nowInstant
+                    ));
+                }
+
+                log.info(
+                        "Cancelled orderId={} fromStatus={} byRole={} expiredOffers={} capacityReleased={} refundPending={}",
+                        updatedOrder.getId(),
+                        currentStatus,
+                        isAdmin ? "ADMIN" : (ownsAsRestaurant ? "RESTAURANT" : "CUSTOMER"),
+                        expiredOfferCount,
+                        capacityReleased,
+                        refundRequired
+                );
+
+                return new CancelOrderResponse(
+                        updatedOrder.getId(),
+                        OrderStatus.CANCELLED,
+                        updatedOrder.getPaymentStatus(),
+                        assignedRiderId,
+                        false,
+                        expiredOfferCount,
+                        capacityReleased,
+                        refundRequired,
+                        refundRequired
+                                ? "Order cancelled. Payment refund is pending manual or provider processing and has not been completed."
+                                : "Order cancelled successfully.",
+                        nowInstant
+                );
+            });
+        } catch (ObjectOptimisticLockingFailureException | OptimisticLockException ex) {
+            throw new OrderConflictException(ex);
+        }
+    }
+
+    private LocalDateTime nowUtc() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
     }
 
     private boolean hasRole(CustomUserDetails user, String roleAuthority) {

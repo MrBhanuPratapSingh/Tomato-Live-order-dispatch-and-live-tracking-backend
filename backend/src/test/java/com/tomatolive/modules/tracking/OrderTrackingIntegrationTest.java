@@ -487,6 +487,7 @@ class OrderTrackingIntegrationTest {
                 OrderDispatchEventPublisher dispatchEventPublisher,
                 ApplicationEventPublisher applicationEventPublisher,
                 RiderDispatchProfileRepository profileRepository,
+                RiderOfferRepository offerRepository,
                 RestaurantLocationRepository restaurantLocationRepository,
                 RecordingTransactionManager txManager
         ) {
@@ -497,6 +498,7 @@ class OrderTrackingIntegrationTest {
                     dispatchEventPublisher,
                     applicationEventPublisher,
                     profileRepository,
+                    offerRepository,
                     restaurantLocationRepository,
                     txManager
             );

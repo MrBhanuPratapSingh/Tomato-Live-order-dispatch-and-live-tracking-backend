@@ -56,7 +56,7 @@ class AuthControllerTest {
     @Test
     void registerReturnsCreatedWithoutJwt() throws Exception {
         UUID userId = UUID.randomUUID();
-        RegisterRequest request = new RegisterRequest("Alice Smith", "alice@example.com", "StrongPass123!");
+        RegisterRequest request = new RegisterRequest("Alice Smith", "alice@example.com", "StrongPass123!", "CUSTOMER");
         AuthResponse response = new AuthResponse(
                 "jwt-access-token",
                 "Bearer",
@@ -80,6 +80,50 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.role").value("CUSTOMER"));
 
         verify(authService).register(any(RegisterRequest.class));
+    }
+
+    @Test
+    void registerAllowsRestaurantAndRiderRoles() throws Exception {
+        UUID riderId = UUID.randomUUID();
+        RegisterRequest riderRequest = new RegisterRequest("Ravi Kumar", "ravi@example.com", "StrongPass123!", "RIDER");
+        when(authService.register(any(RegisterRequest.class))).thenReturn(
+                new AuthResponse("rider-jwt", "Bearer", riderId, "Ravi Kumar", "ravi@example.com", UserRole.RIDER)
+        );
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(riderRequest)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.role").value("RIDER"))
+                .andExpect(jsonPath("$.userId").value(riderId.toString()));
+
+        UUID restId = UUID.randomUUID();
+        RegisterRequest restRequest = new RegisterRequest("Spice Hub", "spice@example.com", "StrongPass123!", "RESTAURANT");
+        when(authService.register(any(RegisterRequest.class))).thenReturn(
+                new AuthResponse("rest-jwt", "Bearer", restId, "Spice Hub", "spice@example.com", UserRole.RESTAURANT)
+        );
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(restRequest)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.role").value("RESTAURANT"));
+    }
+
+    @Test
+    void registerRejectsAdminRoleWithBadRequest() throws Exception {
+        RegisterRequest adminRequest = new RegisterRequest("Admin Attempt", "admin@example.com", "StrongPass123!", "ADMIN");
+        when(authService.register(any(RegisterRequest.class)))
+                .thenThrow(new IllegalArgumentException("Invalid role. Allowed registration roles are CUSTOMER, RESTAURANT, and RIDER."));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(adminRequest)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"))
+                .andExpect(jsonPath("$.message", containsString("CUSTOMER, RESTAURANT, and RIDER")))
+                .andExpect(jsonPath("$.path").value("/api/auth/register"));
     }
 
     @Test
@@ -112,7 +156,7 @@ class AuthControllerTest {
 
     @Test
     void registerWithDuplicateEmailReturnsConflict() throws Exception {
-        RegisterRequest request = new RegisterRequest("Alice Smith", "alice@example.com", "StrongPass123!");
+        RegisterRequest request = new RegisterRequest("Alice Smith", "alice@example.com", "StrongPass123!", "CUSTOMER");
         when(authService.register(any(RegisterRequest.class)))
                 .thenThrow(new EmailAlreadyExistsException("alice@example.com"));
 
@@ -146,7 +190,7 @@ class AuthControllerTest {
     @Test
     void registerWithInvalidInputReturnsBadRequestWithoutLeakingPassword() throws Exception {
         String shortPassword = "secret";
-        RegisterRequest invalidRequest = new RegisterRequest("", "not-an-email", shortPassword);
+        RegisterRequest invalidRequest = new RegisterRequest("", "not-an-email", shortPassword, "CUSTOMER");
 
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)

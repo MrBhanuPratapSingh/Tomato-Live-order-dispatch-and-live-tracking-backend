@@ -11,27 +11,33 @@
     Compatible with Windows PowerShell 5.1.
 
 .PARAMETER OrderId
-    UUID of an existing PLACED order whose total_amount is 299.
+    UUID of an existing PLACED order.
+
+.PARAMETER Amount
+    Exact order total amount to include in the payment.succeeded webhook payload (e.g. 298.85).
 
 .PARAMETER EventId
     Optional webhook event ID to reuse (for example, to test duplicate webhook idempotency).
     When omitted, a unique event ID is generated automatically.
 
 .EXAMPLE
-    .\backend\test-payment-webhook.ps1 -OrderId "550e8400-e29b-41d4-a716-446655440000"
+    .\backend\test-payment-webhook.ps1 -OrderId "550e8400-e29b-41d4-a716-446655440000" -Amount 298.85
 
 .EXAMPLE
-    .\backend\test-payment-webhook.ps1 -OrderId "550e8400-e29b-41d4-a716-446655440000" -EventId "evt_duplicate_test_1"
+    .\backend\test-payment-webhook.ps1 -OrderId "550e8400-e29b-41d4-a716-446655440000" -Amount 298.85 -EventId "evt_duplicate_test_1"
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\backend\test-payment-webhook.ps1 -OrderId "550e8400-e29b-41d4-a716-446655440000"
+    powershell -ExecutionPolicy Bypass -File .\backend\test-payment-webhook.ps1 -OrderId "550e8400-e29b-41d4-a716-446655440000" -Amount 298.85
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0, HelpMessage = "Order UUID to mark paid and accepted.")]
     [string]$OrderId,
 
-    [Parameter(Mandatory = $false, Position = 1, HelpMessage = "Optional event ID for duplicate/idempotency testing.")]
+    [Parameter(Mandatory = $true, Position = 1, HelpMessage = "Exact order total amount (e.g. 298.85).")]
+    [decimal]$Amount,
+
+    [Parameter(Mandatory = $false, Position = 2, HelpMessage = "Optional event ID for duplicate/idempotency testing.")]
     [string]$EventId
 )
 
@@ -45,6 +51,13 @@ if ([string]::IsNullOrWhiteSpace($OrderId) -or -not [guid]::TryParse($OrderId.Tr
     exit 1
 }
 $normalizedOrderId = $parsedOrderId.ToString()
+
+# Validate Amount is positive and format with invariant culture for valid JSON.
+if ($Amount -le 0) {
+    Write-Error "Invalid Amount. Please provide a positive amount greater than zero."
+    exit 1
+}
+$amountJson = $Amount.ToString([System.Globalization.CultureInfo]::InvariantCulture)
 
 # Locate and read PAYMENT_WEBHOOK_SECRET from root .env without printing it.
 $envPath = Join-Path (Split-Path -Parent $PSScriptRoot) ".env"
@@ -85,7 +98,7 @@ if (-not [string]::IsNullOrWhiteSpace($EventId)) {
     $resolvedEventId = "evt_" + [guid]::NewGuid().ToString("N")
 }
 $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-$rawBody = '{"id":"' + $resolvedEventId + '","type":"payment.succeeded","data":{"order_id":"' + $normalizedOrderId + '","amount":299}}'
+$rawBody = '{"id":"' + $resolvedEventId + '","type":"payment.succeeded","data":{"order_id":"' + $normalizedOrderId + '","amount":' + $amountJson + '}}'
 
 # Compute HMAC-SHA256 over exact UTF-8 bytes of "<timestamp>.<raw_json_body>".
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -117,6 +130,7 @@ $headers = @{
 Write-Host "Sending payment.succeeded webhook..."
 Write-Host "Event ID : $resolvedEventId"
 Write-Host "Order ID : $normalizedOrderId"
+Write-Host "Amount   : $amountJson"
 Write-Host "Endpoint : $endpointUrl"
 
 try {

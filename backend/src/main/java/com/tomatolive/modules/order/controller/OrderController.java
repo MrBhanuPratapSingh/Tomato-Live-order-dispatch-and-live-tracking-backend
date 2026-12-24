@@ -1,6 +1,8 @@
 package com.tomatolive.modules.order.controller;
 
 import com.tomatolive.common.dto.ApiErrorResponse;
+import com.tomatolive.modules.order.dto.CancelOrderRequest;
+import com.tomatolive.modules.order.dto.CancelOrderResponse;
 import com.tomatolive.modules.order.dto.CreateOrderRequest;
 import com.tomatolive.modules.order.dto.OrderResponse;
 import com.tomatolive.modules.order.dto.RedispatchResponse;
@@ -148,5 +150,35 @@ public class OrderController {
     ) {
         RedispatchResponse response = orderService.retryDispatch(actor, orderId);
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(response);
+    }
+
+    @PostMapping("/{id}/cancel")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'RESTAURANT', 'ADMIN')")
+    @Operation(
+            summary = "Cancel an order",
+            description = "Idempotent cancellation endpoint. CUSTOMER may cancel own PLACED orders only. "
+                    + "RESTAURANT may cancel own PLACED, ACCEPTED, or READY orders only when no rider is assigned. "
+                    + "ADMIN may cancel any non-DELIVERED order. RIDER is forbidden. "
+                    + "Pending rider offers are expired, assigned rider capacity is released once, "
+                    + "and already-PAID orders move to REFUND_PENDING (refund is NOT processed automatically)."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Order cancelled (or already cancelled idempotently)"),
+            @ApiResponse(responseCode = "400", description = "Invalid UUID or cancellation reason too long",
+                    content = @Content(schema = @Schema(implementation = ApiErrorResponse.class))),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid JWT"),
+            @ApiResponse(responseCode = "403", description = "Forbidden role or user does not own this order",
+                    content = @Content(schema = @Schema(implementation = ApiErrorResponse.class))),
+            @ApiResponse(responseCode = "404", description = "Order not found",
+                    content = @Content(schema = @Schema(implementation = ApiErrorResponse.class))),
+            @ApiResponse(responseCode = "409", description = "Order cannot be cancelled in its current status or concurrent modification conflict",
+                    content = @Content(schema = @Schema(implementation = ApiErrorResponse.class)))
+    })
+    public ResponseEntity<CancelOrderResponse> cancelOrder(
+            @AuthenticationPrincipal CustomUserDetails actor,
+            @PathVariable("id") UUID orderId,
+            @Valid @RequestBody(required = false) CancelOrderRequest request
+    ) {
+        return ResponseEntity.ok(orderService.cancelOrder(actor, orderId, request));
     }
 }

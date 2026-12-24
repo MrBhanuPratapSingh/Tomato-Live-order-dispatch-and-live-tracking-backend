@@ -14,6 +14,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 /**
@@ -88,7 +89,7 @@ public class PaymentWebhookEvent {
             this.processingStatus = WebhookProcessingStatus.RECEIVED;
         }
         if (this.receivedAt == null) {
-            this.receivedAt = LocalDateTime.now();
+            this.receivedAt = LocalDateTime.now(ZoneOffset.UTC);
         }
     }
 

@@ -20,13 +20,21 @@ public class RegisterRequest {
     @Size(min = 8, message = "Password must be at least 8 characters long")
     private String password;
 
+    /**
+     * Requested account role. Validated against the public registration allowlist
+     * (CUSTOMER, RESTAURANT, RIDER); ADMIN and invalid values are rejected.
+     * When omitted (null), defaults to CUSTOMER.
+     */
+    private String role;
+
     public RegisterRequest() {
     }
 
-    public RegisterRequest(String name, String email, String password) {
+    public RegisterRequest(String name, String email, String password, String role) {
         this.name = name;
         this.email = email;
         this.password = password;
+        this.role = role;
     }
 
     public String getName() {
@@ -51,5 +59,13 @@ public class RegisterRequest {
 
     public void setPassword(String password) {
         this.password = password;
+    }
+
+    public String getRole() {
+        return role;
+    }
+
+    public void setRole(String role) {
+        this.role = role;
     }
 }

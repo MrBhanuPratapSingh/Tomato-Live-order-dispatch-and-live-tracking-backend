@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
+import { AlertIcon, BrandMark } from './Icons.jsx';
 
 export default function LoginForm({
   heading = 'Sign in to track your order',
@@ -36,30 +37,39 @@ export default function LoginForm({
   };
 
   return (
-    <div className="mx-auto max-w-md rounded-2xl border border-slate-800 bg-slate-900/70 p-6 shadow-xl">
-      <h1 className="text-xl font-semibold text-white">{heading}</h1>
-      <p className="mt-1 text-sm text-slate-400">
-        Sign in with the customer or admin account associated with this order.
+    <div className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm sm:p-8">
+      <div className="flex items-center gap-3">
+        <BrandMark className="h-9 w-9" />
+        <div>
+          <h1 className="text-lg font-bold tracking-tight text-slate-900">{heading}</h1>
+          <p className="text-xs text-slate-500">Tomato Live Dispatch &amp; Tracking</p>
+        </div>
+      </div>
+
+      <p className="mt-4 text-sm text-slate-600">
+        Sign in with the account associated with your orders, deliveries, or operations role.
       </p>
 
       {displayNotice ? (
-        <div className="mt-4 rounded-lg border border-amber-700/60 bg-amber-950/60 px-3 py-2 text-sm text-amber-200">
-          {displayNotice}
+        <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>{displayNotice}</span>
         </div>
       ) : null}
 
       {error ? (
         <div
           role="alert"
-          className="mt-4 rounded-lg border border-rose-700/60 bg-rose-950/60 px-3 py-2 text-sm text-rose-200"
+          className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700"
         >
-          {error}
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          <span>{error}</span>
         </div>
       ) : null}
 
-      <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         <div>
-          <label htmlFor="login-email" className="block text-xs font-medium text-slate-300">
+          <label htmlFor="login-email" className="block text-xs font-semibold text-slate-700">
             Email
           </label>
           <input
@@ -70,12 +80,12 @@ export default function LoginForm({
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="customer@example.com"
-            className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
+            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
           />
         </div>
 
         <div>
-          <label htmlFor="login-password" className="block text-xs font-medium text-slate-300">
+          <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700">
             Password
           </label>
           <input
@@ -86,14 +96,14 @@ export default function LoginForm({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="Enter password"
-            className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500"
+            className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder-slate-400 transition focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
           />
         </div>
 
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-60"
+          className="w-full rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {submitting ? 'Signing in...' : 'Sign in'}
         </button>

@@ -29,7 +29,12 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    @Operation(summary = "Register a new customer account")
+    @Operation(
+            summary = "Register a new account",
+            description = "Publicly registers a CUSTOMER, RESTAURANT, or RIDER account. "
+                    + "ADMIN and invalid roles are rejected with HTTP 400. "
+                    + "Initializes a rider dispatch profile automatically for RIDER accounts."
+    )
     public ResponseEntity<AuthResponse> register(@Valid @RequestBody RegisterRequest request) {
         AuthResponse response = authService.register(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);

@@ -8,32 +8,49 @@ import com.tomatolive.modules.auth.entity.UserRole;
 import com.tomatolive.modules.auth.exception.EmailAlreadyExistsException;
 import com.tomatolive.modules.auth.exception.InvalidCredentialsException;
 import com.tomatolive.modules.auth.repository.AppUserRepository;
+import com.tomatolive.modules.dispatch.config.DispatchProperties;
+import com.tomatolive.modules.dispatch.entity.RiderDispatchProfile;
+import com.tomatolive.modules.dispatch.repository.RiderDispatchProfileRepository;
 import com.tomatolive.security.JwtService;
+import java.util.EnumSet;
 import java.util.Locale;
+import java.util.Set;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Implementation of {@link AuthService}.
- * Public registration always assigns {@link UserRole#CUSTOMER}.
+ * Public registration allows only {@link UserRole#CUSTOMER}, {@link UserRole#RESTAURANT},
+ * and {@link UserRole#RIDER}; {@link UserRole#ADMIN} and invalid roles are strictly rejected.
+ * Newly registered riders receive an initialized {@link RiderDispatchProfile} in the same transaction.
  * Both registration and login return a signed JWT access token.
  */
 @Service
 public class AuthServiceImpl implements AuthService {
 
     private static final String TOKEN_TYPE_BEARER = "Bearer";
+    private static final Set<UserRole> ALLOWED_REGISTRATION_ROLES =
+            EnumSet.of(UserRole.CUSTOMER, UserRole.RESTAURANT, UserRole.RIDER);
+    private static final String INVALID_ROLE_MESSAGE =
+            "Invalid role. Allowed registration roles are CUSTOMER, RESTAURANT, and RIDER.";
 
     private final AppUserRepository appUserRepository;
+    private final RiderDispatchProfileRepository riderDispatchProfileRepository;
+    private final DispatchProperties dispatchProperties;
     private final PasswordService passwordService;
     private final JwtService jwtService;
 
     public AuthServiceImpl(
             AppUserRepository appUserRepository,
+            RiderDispatchProfileRepository riderDispatchProfileRepository,
+            DispatchProperties dispatchProperties,
             PasswordService passwordService,
             JwtService jwtService
     ) {
         this.appUserRepository = appUserRepository;
+        this.riderDispatchProfileRepository = riderDispatchProfileRepository;
+        this.dispatchProperties = dispatchProperties;
         this.passwordService = passwordService;
         this.jwtService = jwtService;
     }
@@ -48,6 +65,7 @@ public class AuthServiceImpl implements AuthService {
             throw new IllegalArgumentException("Name, email, and password must not be null.");
         }
 
+        UserRole role = resolveRegistrationRole(request.getRole());
         String normalizedName = request.getName().trim();
         String normalizedEmail = normalizeEmail(request.getEmail());
 
@@ -56,9 +74,7 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String encodedPassword = passwordService.encodePassword(request.getPassword());
-
-        // Public registration always assigns CUSTOMER; privileged roles cannot be self-assigned.
-        AppUser user = new AppUser(normalizedName, normalizedEmail, encodedPassword, UserRole.CUSTOMER);
+        AppUser user = new AppUser(normalizedName, normalizedEmail, encodedPassword, role);
 
         AppUser savedUser;
         try {
@@ -68,7 +84,33 @@ public class AuthServiceImpl implements AuthService {
             throw new EmailAlreadyExistsException(normalizedEmail, ex);
         }
 
+        if (role == UserRole.RIDER) {
+            riderDispatchProfileRepository.saveAndFlush(
+                    new RiderDispatchProfile(savedUser.getId(), dispatchProperties.getDefaultRiderCapacity(), 0)
+            );
+        }
+
         return buildAuthResponse(savedUser);
+    }
+
+    private UserRole resolveRegistrationRole(String rawRole) {
+        if (rawRole == null) {
+            return UserRole.CUSTOMER;
+        }
+        String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
+        if (normalized.isEmpty()) {
+            throw new IllegalArgumentException(INVALID_ROLE_MESSAGE);
+        }
+        UserRole parsed;
+        try {
+            parsed = UserRole.valueOf(normalized);
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(INVALID_ROLE_MESSAGE);
+        }
+        if (!ALLOWED_REGISTRATION_ROLES.contains(parsed)) {
+            throw new IllegalArgumentException(INVALID_ROLE_MESSAGE);
+        }
+        return parsed;
     }
 
     @Override

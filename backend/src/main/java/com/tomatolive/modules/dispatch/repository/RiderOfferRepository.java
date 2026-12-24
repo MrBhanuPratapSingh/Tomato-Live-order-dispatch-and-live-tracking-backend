@@ -25,6 +25,17 @@ public interface RiderOfferRepository extends JpaRepository<RiderOffer, UUID> {
 
     List<RiderOffer> findByOrderIdAndStatus(UUID orderId, OfferStatus status);
 
+    /**
+     * Locks offers for an order in deterministic ID order to avoid deadlocks with
+     * {@code DispatchServiceImpl.acceptOffer} (which locks {@code rider_offers} before {@code orders}).
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM RiderOffer o WHERE o.orderId = :orderId AND o.status = :status ORDER BY o.id ASC")
+    List<RiderOffer> findByOrderIdAndStatusForUpdate(
+            @Param("orderId") UUID orderId,
+            @Param("status") OfferStatus status
+    );
+
     List<RiderOffer> findByRiderIdAndStatusOrderByCreatedAtAsc(UUID riderId, OfferStatus status);
 
     List<RiderOffer> findByStatusAndExpiresAtLessThanEqual(OfferStatus status, LocalDateTime now);
