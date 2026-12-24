@@ -31,7 +31,8 @@ Tomato-Live/
 ├── docker-compose.yml        # PostgreSQL 16 (PostGIS), Redis 7, RabbitMQ 3.13
 ├── .env.example              # Root environment variable template
 ├── README.md
-└── ARCHITECTURE.md
+├── ARCHITECTURE.md
+└── AI_USAGE.md
 ```
 
 ## Prerequisites
@@ -150,7 +151,7 @@ npm run build
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml clean test` | **363 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** |
+| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml test` | **361 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** (updated after removing temporary `JwtTestController` and its 2 dedicated tests; see [AI_USAGE.md](AI_USAGE.md)) |
 | Frontend (Vitest + React Testing Library) | `npm --prefix frontend test` | **10 test files passed, 67 tests passed, 0 failed** |
 | Frontend production bundle | `npm --prefix frontend run build` | **`vite build` succeeded in 8.98s** (`dist/assets/index-CBG_GMlw.js 594.87 kB`, existing `>500 kB` chunk-size warning remains) |
 | Live order cancellation (`POST /api/orders/{id}/cancel`) | `backend\test-order-cancellation.ps1` | **Verified** — 1st call returned HTTP `200` (`CANCELLED`), 2nd call returned HTTP `200` (`alreadyCancelled: true`), PostgreSQL confirmed `CANCELLED` with other orders, total offers, and rider capacity unchanged |
@@ -158,6 +159,8 @@ npm run build
 > Note: External LLM HTTP calls are tested using mocked HTTP clients only; live calls to an external AI provider have not been verified in this environment. Testcontainers is not configured in `backend/pom.xml`.
 
 ## Production API Endpoints
+
+> The temporary development endpoint `GET /api/test/protected` (`JwtTestController`) has been removed. All production endpoints below enforce JWT authentication, role-based access control, and ownership checks (except public auth, health, OpenAPI docs, HMAC-signed payment webhooks, and the conditional evaluator hook).
 
 | Method | Path | Access | Notes |
 | --- | --- | --- | --- |

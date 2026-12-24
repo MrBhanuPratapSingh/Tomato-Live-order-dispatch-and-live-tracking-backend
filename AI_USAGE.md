@@ -1,0 +1,31 @@
+# AI Usage Log
+
+This document records how AI coding assistants were used during the development of **Tomato Live**, distinguishing AI-assisted work from human decisions, review, and verification.
+
+> No fabricated usage statistics, message counts, or transcripts are included. No live production deployment has been performed or claimed.
+
+## Scope & Division of Responsibility
+
+| Area | AI Assistance | Human Decisions, Review & Verification |
+| --- | --- | --- |
+| **Architecture & technology planning** | Drafted modular-monolith package layout, module boundaries, Flyway schema proposals (`V1`–`V7`), and trade-off discussions (e.g., SSE over WebSockets, Redis GEO + TTL vs DB GPS history, single-instance hub limitations). | Selected the final stack (Java 17, Spring Boot 3.4, React 19 + Vite, PostgreSQL/PostGIS, Redis, RabbitMQ), approved milestone scope (M1–M8), and reviewed architectural trade-offs and known limitations. |
+| **Authentication & JWT security** | Assisted with Spring Security stateless filter chain setup, `JwtService` (HS256, `≥32`-byte secret validation), BCrypt password hashing, role-aware registration (`CUSTOMER`, `RESTAURANT`, `RIDER`; rejecting `ADMIN`), and explicit `AccessDeniedHandler` JSON `403` handling. | Defined role/ownership rules, managed local `.env` secrets outside Git, reviewed authorization diffs, verified public registration cannot create `ADMIN` accounts, and authorized removal of the temporary `/api/test/protected` endpoint. |
+| **Order management, idempotency & state transitions** | Assisted with `OrderController`/`OrderServiceImpl`, `order_idempotency_keys` conflict handling (`409`), optimistic locking (`@Version`), payment-first acceptance rule, UTC timestamp standardization, and idempotent `POST /api/orders/{id}/cancel` (`REFUND_PENDING` for paid orders). | Decided cancellation policy by role and state, verified real order creation/idempotency and cancellation behavior locally (including PowerShell verification scripts), and confirmed PostgreSQL invariants. |
+| **Redis rider location & RabbitMQ dispatch** | Assisted with `StringRedisTemplate` GEO + 60-second `last-seen` TTL handling, `RabbitMqConfig` (exchange, queue, DLX/DLQ), `OrderReadyEvent` dispatch flow, offer expiry sweepers, and automatic redispatch (`UnassignedOrderRedispatchScheduler` + `CapacityReleaseRedispatchListener`). | Validated Redis key/TTL behavior in local Docker, reviewed dispatch eligibility and retry behavior, and tested end-to-end offer creation, expiry, and acceptance against live local services. |
+| **Concurrency & rider capacity handling** | Assisted in drafting pessimistic row locking (`SELECT ... FOR UPDATE`), deadlock-safe lock ordering (pending offers before orders), partial unique indexes (`uk_rider_offers_one_pending_per_order`, `uk_rider_offers_one_accepted_per_order`), conditional atomic capacity updates, and concurrency-focused unit tests. | Verified database constraints via Flyway migrations, reviewed lock ordering across accept/cancel/webhook flows, and checked capacity release after delivery and cancellation in PostgreSQL. |
+| **SSE live tracking & ETA** | Assisted with `OrderTrackingController`, in-memory `OrderTrackingHub`, `AFTER_COMMIT` event listeners, `TrackingMaintenanceScheduler` offline detection, Haversine `EtaCalculator`, and Bearer-authenticated `fetch()` + `ReadableStream` SSE client parsing. | Reviewed tracking privacy/ownership rules, authorized live SSE integration tests, and verified the live Tomcat `403` vs `401` authorization fix across roles. |
+| **Payment webhook verification** | Assisted with raw-body HMAC-SHA256 `PaymentWebhookSignatureVerifier` (constant-time `MessageDigest.isEqual`, replay window, fail-closed blank secret), DB-backed webhook idempotency (`payment_webhook_events`), and late-webhook ignoring for `CANCELLED` orders. | Supplied local signing secret via `.env` (never committed), ran local webhook test scripts with real order amounts, and confirmed duplicate and invalid-signature handling. |
+| **AI customer support (M7)** | Assisted with read-only diagnostic tools (`SupportToolServiceImpl`), deterministic `DelayReasonClassifier`, always-on `DeterministicSupportAnswerGenerator`, optional `ExternalLlmSupportAnswerGenerator` (disabled by default with sanitized non-PII payloads and safe fallback), and `POST /api/support/ask`. | Required read-only guarantees and strict pre-query authorization, kept `SUPPORT_AI_ENABLED=false` by default, and reviewed fallback behavior (noting live external LLM calls remain unverified; mocked tests only). |
+| **Frontend development & testing** | Assisted with dashboard redesign, login/registration pages, `AuthContext` synchronous token wiring, `useRiderHeartbeat` (5s GPS sharing), automatic 5s offer polling, per-user `recentOrders` `localStorage` isolation, `AbortController`/epoch guards, Leaflet tracking map, and Vitest/RTL tests. | Reviewed UI/UX flows in the browser, approved frontend review fixes, verified role-based navigation and account switching, and checked Vite production builds. |
+| **Debugging, security reviews & integration tests** | Assisted with read-only audits, secret pattern scans, PowerShell 5.1 helper scripts, root-cause tracing (e.g., Tomcat ERROR-dispatch `403 → 401`, PowerShell `GET` body bug, frontend state-reset gaps), documentation updates, and Git readiness checks. | Directed all investigations and fixes, chose what to commit/push, maintained control of credentials and local databases, and manually verified key end-to-end workflows. |
+
+## Verification Boundaries
+
+- **Automated tests verified locally:**
+  - Backend: `mvn -f backend/pom.xml test` — **361 tests run, 0 failures, 0 errors, 0 skipped**.
+  - Frontend: `npm --prefix frontend test` — **10 test files passed, 67 tests passed, 0 failed**.
+- **AI output handling:** AI-suggested code, scripts, and documentation were treated as proposals subject to inspection, test execution, and Git diff review before keeping or committing.
+- **Not independently verified or claimed:**
+  - No live external LLM provider calls (disabled by default; mocked HTTP tests only).
+  - No automated refund provider integration (`PAID → REFUND_PENDING` tracks liability only).
+  - No live public deployment (local Docker infrastructure and local dev servers only).

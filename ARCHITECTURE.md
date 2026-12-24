@@ -55,8 +55,7 @@ backend/src/main/java/com/tomatolive/
 │   ├── JwtService.java               # HS256 JWT generation & validation (≥32-byte secret)
 │   ├── JwtAuthenticationFilter.java  # Bearer header filter
 │   ├── CustomUserDetails.java
-│   ├── CustomUserDetailsService.java
-│   └── controller/JwtTestController.java  # Internal security-test route (/api/test/protected)
+│   └── CustomUserDetailsService.java
 └── modules/
     ├── auth/                         # Role-aware registration (CUSTOMER/RESTAURANT/RIDER), login, BCrypt
     ├── order/                        # Order lifecycle, idempotency keys, optimistic locking, cancellation
