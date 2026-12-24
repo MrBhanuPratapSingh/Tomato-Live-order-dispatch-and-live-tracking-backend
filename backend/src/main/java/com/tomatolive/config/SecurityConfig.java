@@ -1,12 +1,17 @@
 package com.tomatolive.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tomatolive.common.dto.ApiErrorResponse;
 import com.tomatolive.security.JwtAuthenticationFilter;
 import jakarta.servlet.DispatcherType;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -38,6 +43,7 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
+            ObjectMapper objectMapper,
             @Value("${app.eval.enabled:false}") boolean evalEnabled
     ) throws Exception {
         http
@@ -81,6 +87,22 @@ public class SecurityConfig {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+                        .accessDeniedHandler((request, response, accessDeniedException) -> {
+                            if (response.isCommitted()) {
+                                return;
+                            }
+                            response.setStatus(HttpStatus.FORBIDDEN.value());
+                            response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+                            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                            ApiErrorResponse errorBody = new ApiErrorResponse(
+                                    Instant.now(),
+                                    HttpStatus.FORBIDDEN.value(),
+                                    HttpStatus.FORBIDDEN.getReasonPhrase(),
+                                    "Access denied.",
+                                    request.getRequestURI()
+                            );
+                            objectMapper.writeValue(response.getWriter(), errorBody);
+                        })
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 

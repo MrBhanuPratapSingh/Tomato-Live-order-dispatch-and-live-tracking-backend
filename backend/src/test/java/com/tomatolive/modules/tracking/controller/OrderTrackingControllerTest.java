@@ -251,11 +251,21 @@ class OrderTrackingControllerTest {
 
         mockMvc.perform(get("/api/orders/{id}/track", orderId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + restaurantToken))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").value("Forbidden"))
+                .andExpect(jsonPath("$.message").value("Access denied."))
+                .andExpect(jsonPath("$.path").value("/api/orders/" + orderId + "/track"));
 
         mockMvc.perform(get("/api/orders/{id}/track", orderId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + riderToken))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.error").value("Forbidden"))
+                .andExpect(jsonPath("$.message").value("Access denied."))
+                .andExpect(jsonPath("$.path").value("/api/orders/" + orderId + "/track"));
 
         verifyNoInteractions(orderTrackingService);
         assertEquals(0, orderTrackingHub.getActiveSubscriptionCount());
