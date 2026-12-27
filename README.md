@@ -26,7 +26,10 @@ Tomato-Live/
 │   │   └── db/migration/     # Flyway migrations V1–V7
 │   ├── test-order-cancellation.ps1
 │   ├── test-payment-webhook.ps1
-│   └── test-invalid-payment-webhook.ps1
+│   ├── test-invalid-payment-webhook.ps1
+│   └── test-m4-live.ps1
+├── scripts/
+│   └── simulate-load.mjs     # Local G2 load & concurrency simulator (guarded against prod)
 ├── frontend/                 # React 19 + Vite 6 + Tailwind CSS 4 + React Router 7 + Leaflet + Axios + Vitest
 ├── docker-compose.yml        # PostgreSQL 16 (PostGIS), Redis 7, RabbitMQ 3.13
 ├── .env.example              # Root environment variable template
@@ -128,7 +131,7 @@ npm run dev
 | `/` | Operational dashboard with connectivity status, honest KPI states, and recent-orders summary |
 | `/login` | Sign-in page reusing `LoginForm`; redirects back to the intended destination or `/` |
 | `/register` | Public registration page for `CUSTOMER`, `RESTAURANT`, and `RIDER` (`ADMIN` excluded); displays the actual role returned by `response.data.role` |
-| `/orders` | Order lookup, status transitions, and dispatch retry controls (no Cancel Order button yet) |
+| `/orders` | Restaurant dropdown selector (`GET /api/restaurants`) for order placement, order lookup by UUID, status transitions, and dispatch retry controls (no Cancel Order button yet) |
 | `/tracking` | Live tracking lookup hub redirecting to `/orders/:orderId/track` |
 | `/orders/:orderId/track` | Live customer/admin order tracking page with SSE updates, ETA phases, progress timeline, and Leaflet OpenStreetMap view |
 | `/riders` | Rider operations page with automatic 5-second GPS heartbeat (`useRiderHeartbeat`), manual GPS ping fallback, and automatic 5-second pending offer polling |
@@ -159,9 +162,10 @@ npm run build
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml test` | **370 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** |
-| Frontend (Vitest + React Testing Library) | `npm --prefix frontend test` | **14 test files passed, 108 tests passed, 0 failed** |
-| Frontend production bundle | `npm --prefix frontend run build` | **`vite build` succeeded in 10.99s** (`dist/assets/index-Dlm9ub-w.js 635.62 kB`, existing `>500 kB` chunk-size warning remains) |
+| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml test` | **374 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** |
+| Frontend (Vitest + React Testing Library) | `npm --prefix frontend test` | **14 test files passed, 109 tests passed, 0 failed** |
+| Frontend production bundle | `npm --prefix frontend run build` | **`vite build` succeeded in 4.33s** (`dist/assets/index-CUUnfdv2.js 637.65 kB`, existing `>500 kB` chunk-size warning remains) |
+| G2 local smoke simulation (`5` riders, `5` orders, `capacity=2`) | `node scripts/simulate-load.mjs --riders 5 --orders 5 --rider-capacity 2` | **Previously verified user run: 5/5 assigned, 0 duplicates, 0 capacity violations, 5/5 duplicate-accept probes rejected** (`889 ms` avg / `880 ms` P50 / `907 ms` P95, `0` failed, `4.22 s`) |
 | G2 local load simulation (`100` moving riders, `200` orders, `capacity=3`) | `node scripts/simulate-load.mjs --riders 100 --orders 200 --rider-capacity 3` | **200/200 assigned, 0 duplicates, 0 capacity violations** (Run 2: `16.26s` avg / `32.82s` p95; Run 3 post-batching: `8.18s` avg / `9.33s` p95) |
 | Live order cancellation (`POST /api/orders/{id}/cancel`) | `backend\test-order-cancellation.ps1` | **Previously verified locally** — 1st call returned HTTP `200` (`CANCELLED`), 2nd call returned HTTP `200` (`alreadyCancelled: true`) |
 
@@ -187,6 +191,7 @@ npm run build
 | `GET` | `/api/riders/{id}/offers` | `RIDER` (own ID only) | Lists active pending dispatch offers (`{"offers":[{"offer_id":"...","order_id":"..."}]}`) |
 | `POST` | `/api/riders/{id}/offers/{offerId}/accept` | `RIDER` (own offer only) | Atomically accepts offer, reserves rider capacity, and assigns order |
 | `POST` | `/api/riders/{id}/offers/{offerId}/reject` | `RIDER` (own offer only) | Rejects offer and queues fallback dispatch to the next eligible rider |
+| `GET` | `/api/restaurants` | `CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN` | Lists restaurants with safe summary fields (`id`, `name`, `locationConfigured`, `latitude`, `longitude`) — no emails, passwords, or roles |
 | `PUT` | `/api/restaurants/{id}/location` | `RESTAURANT` (own ID only) | Creates or updates restaurant pickup coordinates used for dispatch and ETA |
 | `POST` | `/api/payments/webhook` | Public (HMAC-SHA256 required) | Verifies `X-Signature` over raw body; records event idempotently; accepts paid orders |
 | `POST` | `/api/support/ask` | `CUSTOMER`, `ADMIN` | Hybrid AI/deterministic order support with delay classification and read-only tools |
@@ -289,7 +294,7 @@ Optional request body: `{ "reason": "..." }` (max 500 characters). Identity and 
   - Riders are considered **online** while `last-seen` is present and within 60 seconds. Expired riders are excluded from dispatch and lazily pruned during `findNearbyOnlineRiders()`.
 - **Dispatch (`OrderReadyEvent` via RabbitMQ)**:
   - Transitioning to `READY` commits the DB change and publishes `OrderReadyEvent` after commit to `tomato.dispatch.exchange` → `tomato.dispatch.order-ready.queue` (dead-letter queue: `tomato.dispatch.order-ready.dlq`).
-  - Candidates within `DISPATCH_SEARCH_RADIUS_KM` (default `5.0` km, max `DISPATCH_MAX_CANDIDATES` default `20`) are filtered (online, not previously offered this order, `active_order_count < max_capacity`) and ranked by distance.
+  - Candidates within `DISPATCH_SEARCH_RADIUS_KM` (default `5.0` km, max `DISPATCH_MAX_CANDIDATES` default `100`) are filtered (online via batched Redis `multiGet`, not previously offered this order, `active_order_count < max_capacity`) and ranked by distance using batched profile and grouped pending-offer queries.
   - Offers expire after `DISPATCH_OFFER_EXPIRY_SECONDS` (default `30` seconds). `OfferExpiryScheduler` sweeps every `DISPATCH_EXPIRY_SWEEP_INTERVAL_MS` (default `5000` ms).
   - Accepting an offer atomically checks expiry, locks `rider_offers` and `orders` (`SELECT ... FOR UPDATE`), reserves capacity via conditional SQL `UPDATE`, marks the offer `ACCEPTED`, and assigns `orders.assigned_rider_id`.
   - Rejecting or expiring an offer publishes a fallback `OrderReadyEvent` for the next eligible rider.
@@ -372,13 +377,24 @@ All required variables are listed in [.env.example](.env.example). Optional tune
 Reproducible local load simulator (safety-guarded against running on production):
 
 ```powershell
-# Start local Docker services (Postgres, Redis, RabbitMQ) and backend with EVAL_ENABLED=true
+# Quick smoke simulation (5 riders, 5 orders, capacity 2)
+node scripts/simulate-load.mjs --riders 5 --orders 5 --rider-capacity 2
+
+# Full G2 local load simulation (100 moving riders, 200 orders, capacity 3)
 node scripts/simulate-load.mjs --riders 100 --orders 200 --rider-capacity 3
 ```
 
-Seeds 100 moving riders (in batches of ≤50 per `POST /api/eval/actors`), creates 200 orders, confirms payment via HMAC-SHA256 webhooks, transitions orders to `READY`, updates rider locations every 5s, accepts offers (including concurrent duplicate-accept probes), and outputs JSON metrics for assignments, duplicates, capacity violations, failed requests, and dispatch latency.
+**Recorded local simulation results:**
 
-> Note: A passing 200-order local simulation validates dispatch correctness under burst load; it does **not** by itself benchmark 50,000 orders/day production capacity.
+| Run | Assigned | Duplicates | Capacity Violations | Duplicate-Accept Probes Rejected | Latency (Avg / P50 / P95) | Failed Requests | Duration |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 riders, 5 orders, capacity 2 *(previous user-verified run)* | 5/5 | 0 | 0 | 5/5 | 889 ms / 880 ms / 907 ms | 0 | 4.22 s |
+| 100 riders, 200 orders, capacity 3 *(Run 3, post-batching)* | 200/200 | 0 | 0 | — | 8.18 s / — / 9.33 s | 0 | — |
+| 100 riders, 200 orders, capacity 3 *(Run 2, pre-batching)* | 200/200 | 0 | 0 | 10/10 | 16.26 s / 14.17 s / 32.82 s | 0 | 62.56 s |
+
+Seeds moving riders (in batches of ≤50 per `POST /api/eval/actors`), creates orders, confirms payment via HMAC-SHA256 webhooks, transitions orders to `READY`, updates rider locations every 5s, accepts offers (including concurrent duplicate-accept probes), and outputs JSON metrics for assignments, duplicates, capacity violations, failed requests, and dispatch latency.
+
+> Note: Passing local 5-order and 200-order simulations validate dispatch correctness under burst load; they do **not** benchmark 50,000 orders/day production capacity.
 
 ## Deployment Considerations
 
@@ -398,8 +414,9 @@ Production runs at `https://tomato-live-demo.duckdns.org/` (Spring Boot on Amazo
 - **No automated refund provider integration**: cancelling a `PAID` order sets `payment_status = REFUND_PENDING` only; actual refund execution requires manual or future provider processing.
 - **No TTL on Redis GEO set**: `tomato:riders:locations` members persist after the 60-second `last-seen` key expires until lazily pruned by `findNearbyOnlineRiders()`. (Search over-fetches past stale entries so expired riders cannot crowd out online riders.)
 - **No automated admin provisioning**: public registration allows `CUSTOMER`, `RESTAURANT`, and `RIDER` only; local `ADMIN` accounts require manual BCrypt password hashing and database insertion.
-- **No `GET /api/orders` list endpoint or Cancel Order UI button**: the frontend dashboard/orders pages rely on client-side recent-order history and manual UUID lookup, and cancellation is currently exposed only via the REST API.
+- **No `GET /api/orders` list endpoint or Cancel Order UI button**: order placement uses the restaurant dropdown (`GET /api/restaurants`), while order lookup still relies on client-side recent-order history or order UUID entry, and cancellation is currently exposed only via the REST API.
 - **No live LLM verification**: external LLM integration is disabled by default and covered only by mocked HTTP tests.
-- **No Testcontainers or CI workflow**: backend tests use Spring Boot slices, Mockito, and in-memory concurrency simulation (Docker Desktop was unavailable during the final audit); no `Dockerfile` or CI workflow is currently configured.
+- **No Testcontainers or CI workflow**: backend unit/slice tests use Spring Boot slices, Mockito, and in-memory concurrency simulation (end-to-end DB/Redis/RabbitMQ behavior is verified locally via Docker Compose + `scripts/simulate-load.mjs`); no `Dockerfile` or CI workflow is currently configured.
 - **Optional bonus features not implemented**: 2-order route batching, surge-aware assignment, and rate limiting were intentionally deferred to prioritize mandatory requirement stability and deadline safety.
-- **Local `EVAL_ENABLED` warning**: keep `EVAL_ENABLED=false` outside automated evaluator runs (disable it locally when not evaluating).
+- **`EVAL_ENABLED` cleanup reminder**: keep `EVAL_ENABLED=false` outside automated evaluator runs (disable it in production and local `.env` after Round 2 evaluation concludes).
+- **Single RabbitMQ dispatch consumer by default**: `DISPATCH_LISTENER_CONCURRENCY` defaults to `1` (`max-concurrency: 1`) with bounded retries (`3` attempts) and DLQ routing. Horizontal scaling or multi-consumer tuning should be load-tested before raising concurrency.

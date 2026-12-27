@@ -22,11 +22,12 @@ This document records how AI coding assistants were used during the development 
 ## Verification Boundaries
 
 - **Automated tests verified locally (27 December 2026):**
-  - Backend: `mvn -f backend/pom.xml test` — **370 tests run, 0 failures, 0 errors, 0 skipped**.
-  - Frontend: `npm --prefix frontend test` — **14 test files passed, 108 tests passed, 0 failed**.
+  - Backend: `mvn -f backend/pom.xml test` — **374 tests run, 0 failures, 0 errors, 0 skipped**.
+  - Frontend: `npm --prefix frontend test` — **14 test files passed, 109 tests passed, 0 failed** (`vite build` succeeded in `4.33s`, `index-CUUnfdv2.js 637.65 kB`).
 - **AI output handling:** AI-suggested code, scripts, and documentation were treated as proposals subject to inspection, test execution, and Git diff review before keeping or committing.
 - **Not independently verified or claimed:**
   - No live external LLM provider calls (disabled by default; mocked HTTP tests only).
   - No automated refund provider integration (`PAID → REFUND_PENDING` tracks liability only).
-  - No Testcontainers / real Docker DB+Redis+RabbitMQ concurrency tests run in this environment (Docker Desktop daemon was stopped).
-  - Production `PAYMENT_WEBHOOK_SECRET` and `EVAL_ENABLED` changes require explicit approval before applying on EC2.
+  - No Testcontainers suite in `backend/pom.xml` (end-to-end persistence/Redis/RabbitMQ verification was done via local Docker Compose and `scripts/simulate-load.mjs`).
+  - Passing local 5-order and 200-order G2 simulations do not benchmark 50,000 orders/day production capacity.
+  - Temporary `EVAL_ENABLED=true` on production must be switched back to `EVAL_ENABLED=false` after Round 2 evaluation concludes.

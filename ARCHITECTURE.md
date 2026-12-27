@@ -113,6 +113,7 @@ erDiagram
   - `POST /api/orders/*/dispatch` → `RESTAURANT` (owning) or `ADMIN`
   - `POST /api/orders/*/cancel` → `CUSTOMER` (own `PLACED`), `RESTAURANT` (own unassigned `PLACED`/`ACCEPTED`/`READY`), or `ADMIN` (non-`DELIVERED`); `RIDER` forbidden (`403`)
   - `POST /api/riders/*/location`, `GET /api/riders/*/offers`, `POST /api/riders/*/offers/*/accept`, `POST /api/riders/*/offers/*/reject` → `RIDER` (own ID only)
+  - `GET /api/restaurants` → `CUSTOMER`, `RESTAURANT`, `RIDER`, `ADMIN` (safe summary fields only)
   - `PUT /api/restaurants/*/location` → `RESTAURANT` (own ID only)
   - All other routes → `authenticated()`
 
@@ -188,7 +189,8 @@ flowchart LR
   - Repeat cancels are idempotent (`alreadyCancelled = true`, no duplicate events or capacity decrements).
   - `PAID` orders move to `REFUND_PENDING` (`refundRequired = true`); no automatic refund provider call is made.
   - Live authenticated verification via `backend/test-order-cancellation.ps1` confirmed HTTP `200` (`CANCELLED`) on the first call, HTTP `200` (`alreadyCancelled: true`) on the repeat call, and unchanged unrelated orders, total offers, and rider capacity in PostgreSQL.
-- Poison messages route to `tomato.dispatch.order-ready.dlq` via `tomato.dispatch.dlx`.
+- Dispatch queries batch Redis last-seen lookups (`multiGet`), candidate `rider_dispatch_profiles` (`findAllById`), and unexpired pending offer counts (`countPendingOffersByRiderIds` with `GROUP BY rider_id`), scanning up to `DISPATCH_MAX_CANDIDATES` (default `100`).
+- Poison messages route to `tomato.dispatch.order-ready.dlq` via `tomato.dispatch.dlx` after bounded retries (`max-attempts: 3`, `default-requeue-rejected: false`, `concurrency: 1`).
 
 ### 4. Live Order Tracking (SSE) & ETA (M5)
 
