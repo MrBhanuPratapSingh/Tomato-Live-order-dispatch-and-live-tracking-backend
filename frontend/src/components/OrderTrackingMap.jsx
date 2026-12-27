@@ -2,36 +2,12 @@ import { useEffect, useMemo } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { MapContainer, Marker, Popup, TileLayer, useMap } from 'react-leaflet';
-
-function isValidPoint(point) {
-  return (
-    point != null &&
-    typeof point.latitude === 'number' &&
-    typeof point.longitude === 'number' &&
-    Number.isFinite(point.latitude) &&
-    Number.isFinite(point.longitude) &&
-    point.latitude >= -90 &&
-    point.latitude <= 90 &&
-    point.longitude >= -180 &&
-    point.longitude <= 180
-  );
-}
-
-function createPinIcon({ bgColor, borderColor, label, pulse = false }) {
-  const pulseRing = pulse
-    ? `<span style="position:absolute;inset:-4px;border-radius:9999px;background:${bgColor};opacity:0.28;"></span>`
-    : '';
-  return L.divIcon({
-    className: 'tomato-live-marker',
-    html: `<div style="position:relative;width:30px;height:30px;display:flex;align-items:center;justify-content:center;">
-      ${pulseRing}
-      <div style="position:relative;width:28px;height:28px;border-radius:9999px;background:${bgColor};border:2px solid ${borderColor};color:#ffffff;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(15,23,42,0.28);">${label}</div>
-    </div>`,
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
-    popupAnchor: [0, -14],
-  });
-}
+import {
+  OSM_TILE_ATTRIBUTION,
+  OSM_TILE_URL,
+  createPinIcon,
+  isValidPoint,
+} from '../utils/mapUtils.js';
 
 const RESTAURANT_ICON = createPinIcon({
   bgColor: '#d97706',
@@ -120,8 +96,8 @@ export default function OrderTrackingMap({
           className="h-full w-full"
         >
           <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            attribution={OSM_TILE_ATTRIBUTION}
+            url={OSM_TILE_URL}
           />
 
           <FitBoundsController positions={positions} />

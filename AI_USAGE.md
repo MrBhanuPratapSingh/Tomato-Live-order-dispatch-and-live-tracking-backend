@@ -2,7 +2,7 @@
 
 This document records how AI coding assistants were used during the development of **Tomato Live**, distinguishing AI-assisted work from human decisions, review, and verification.
 
-> No fabricated usage statistics, message counts, or transcripts are included. No live production deployment has been performed or claimed.
+> No fabricated usage statistics, message counts, or transcripts are included. Live production is deployed at `https://tomato-live-demo.duckdns.org/` (see [README.md](README.md)).
 
 ## Scope & Division of Responsibility
 
@@ -21,11 +21,12 @@ This document records how AI coding assistants were used during the development 
 
 ## Verification Boundaries
 
-- **Automated tests verified locally:**
-  - Backend: `mvn -f backend/pom.xml test` — **361 tests run, 0 failures, 0 errors, 0 skipped**.
-  - Frontend: `npm --prefix frontend test` — **10 test files passed, 67 tests passed, 0 failed**.
+- **Automated tests verified locally (27 December 2026):**
+  - Backend: `mvn -f backend/pom.xml test` — **370 tests run, 0 failures, 0 errors, 0 skipped**.
+  - Frontend: `npm --prefix frontend test` — **14 test files passed, 108 tests passed, 0 failed**.
 - **AI output handling:** AI-suggested code, scripts, and documentation were treated as proposals subject to inspection, test execution, and Git diff review before keeping or committing.
 - **Not independently verified or claimed:**
   - No live external LLM provider calls (disabled by default; mocked HTTP tests only).
   - No automated refund provider integration (`PAID → REFUND_PENDING` tracks liability only).
-  - No live public deployment (local Docker infrastructure and local dev servers only).
+  - No Testcontainers / real Docker DB+Redis+RabbitMQ concurrency tests run in this environment (Docker Desktop daemon was stopped).
+  - Production `PAYMENT_WEBHOOK_SECRET` and `EVAL_ENABLED` changes require explicit approval before applying on EC2.

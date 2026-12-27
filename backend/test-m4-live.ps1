@@ -161,16 +161,46 @@ try {
     if ($orderRes.StatusCode -ne 201) {
         throw "Order creation failed (HTTP $($orderRes.StatusCode))."
     }
-    $orderId = [string]$orderRes.Json.orderId
+    $orderId = if ($orderRes.Json.id) { [string]$orderRes.Json.id } else { [string]$orderRes.Json.orderId }
+    $orderTotal = if ($null -ne $orderRes.Json.total) { $orderRes.Json.total } else { $orderRes.Json.totalAmount }
 
-    # 4. Transition order: PLACED -> ACCEPTED -> READY
-    Write-Host "`n[Step 4a] POST /api/orders/$orderId/status (ACCEPTED)"
-    $acceptStatusRes = Invoke-Api -Method "POST" -Url "$BaseUrl/api/orders/$orderId/status" -Headers $restHeaders -Body @{
-        status = "ACCEPTED"
+    # 3b. Confirm payment via signed payment.succeeded webhook (required before PLACED -> ACCEPTED)
+    $envPath = Join-Path (Split-Path $PSScriptRoot -Parent) ".env"
+    $webhookSecret = $env:PAYMENT_WEBHOOK_SECRET
+    if (-not $webhookSecret -and (Test-Path $envPath)) {
+        Get-Content $envPath | ForEach-Object {
+            if ($_ -match '^\s*PAYMENT_WEBHOOK_SECRET\s*=\s*(.*)\s*$') {
+                $webhookSecret = $matches[1].Trim()
+            }
+        }
     }
-    Write-Host "HTTP $($acceptStatusRes.StatusCode) -> $($acceptStatusRes.Content)"
-    if ($acceptStatusRes.StatusCode -ne 200) {
-        throw "Order ACCEPTED transition failed (HTTP $($acceptStatusRes.StatusCode))."
+    if (-not $webhookSecret) {
+        throw "PAYMENT_WEBHOOK_SECRET is required in env or root .env to confirm payment before ACCEPTED."
+    }
+
+    $eventId = "m4-live-evt-" + [guid]::NewGuid().ToString()
+    $rawWebhookBody = '{"id":"' + $eventId + '","type":"payment.succeeded","data":{"order_id":"' + $orderId + '","amount":' + $orderTotal + '}}'
+    $ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $hmac = New-Object System.Security.Cryptography.HMACSHA256
+    $hmac.Key = [System.Text.Encoding]::UTF8.GetBytes($webhookSecret)
+    $sigBytes = $hmac.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$ts.$rawWebhookBody"))
+    $sigHex = ($sigBytes | ForEach-Object { $_.ToString("x2") }) -join ""
+    $webhookHeaders = @{ "X-Signature" = "t=$ts,v1=$sigHex" }
+
+    Write-Host "`n[Step 3b] POST /api/payments/webhook (payment.succeeded, eventId: $eventId)"
+    $webhookRes = Invoke-Api -Method "POST" -Url "$BaseUrl/api/payments/webhook" -Headers $webhookHeaders -Body $rawWebhookBody
+    $webhookSecret = $null
+    Write-Host "HTTP $($webhookRes.StatusCode) -> $($webhookRes.Content)"
+    if ($webhookRes.StatusCode -ne 200) {
+        throw "Payment webhook failed (HTTP $($webhookRes.StatusCode))."
+    }
+
+    # 4. Transition order: ACCEPTED -> READY (webhook already transitioned PLACED -> ACCEPTED)
+    Write-Host "`n[Step 4a] Verify order is ACCEPTED + PAID via GET /api/orders/$orderId"
+    $acceptedCheck = Invoke-Api -Method "GET" -Url "$BaseUrl/api/orders/$orderId" -Headers $restHeaders
+    Write-Host "HTTP $($acceptedCheck.StatusCode) -> $($acceptedCheck.Content)"
+    if ($acceptedCheck.StatusCode -ne 200 -or $acceptedCheck.Json.status -ne "ACCEPTED") {
+        throw "Expected order to be ACCEPTED after payment webhook."
     }
 
     Write-Host "`n[Step 4b] POST /api/orders/$orderId/status (READY)"
@@ -222,7 +252,7 @@ try {
     Write-Host "`n[Step 8] GET /api/orders/$orderId"
     $getOrderRes = Invoke-Api -Method "GET" -Url "$BaseUrl/api/orders/$orderId" -Headers $custHeaders
     Write-Host "HTTP $($getOrderRes.StatusCode) -> $($getOrderRes.Content)"
-    Write-Host "Note: OrderResponse does not currently expose assignedRiderId; verifying it directly in PostgreSQL below."
+    Write-Host "Order response includes id/orderId, total/totalAmount, paymentStatus, and assignedRiderId; cross-checking PostgreSQL below."
 
     # 9. Read-only PostgreSQL verification using ..\.env (credentials never printed)
     Write-Host "`n[Step 9] PostgreSQL Read-Only Verification"
@@ -270,6 +300,8 @@ SELECT rider_id, active_order_count, max_capacity, updated_at FROM rider_dispatc
     $restHeaders = $null
     $riderHeaders = $null
     $createHeaders = $null
+    $webhookHeaders = $null
+    $webhookSecret = $null
     if ($null -eq $previousPgPassword) {
         Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
     } else {

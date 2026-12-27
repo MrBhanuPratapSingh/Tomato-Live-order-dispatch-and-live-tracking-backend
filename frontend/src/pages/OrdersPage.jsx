@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiClient } from '../api/client.js';
+import DeliveryLocationPicker, { EMPTY_DELIVERY_LOCATION } from '../components/DeliveryLocationPicker.jsx';
 import { AlertIcon, ArrowRightIcon, CheckCircleIcon, OrdersIcon } from '../components/Icons.jsx';
 import { OrderStatusBadge, PaymentStatusBadge } from '../components/StatusBadge.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
+import { isValidCoordinates } from '../utils/mapUtils.js';
 import { loadRecentOrders, upsertRecentOrder } from '../utils/recentOrders.js';
 
 function createIdempotencyKey() {
@@ -56,9 +58,8 @@ export default function OrdersPage() {
   // Customer order creation form state (real POST /api/orders with Idempotency-Key)
   const [restaurantId, setRestaurantId] = useState('');
   const [totalAmount, setTotalAmount] = useState('');
-  const [deliveryAddress, setDeliveryAddress] = useState('');
-  const [deliveryLatitude, setDeliveryLatitude] = useState('');
-  const [deliveryLongitude, setDeliveryLongitude] = useState('');
+  const [deliveryLocation, setDeliveryLocation] = useState(EMPTY_DELIVERY_LOCATION);
+  const [locationResetCounter, setLocationResetCounter] = useState(0);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState(null);
   const requestEpochRef = useRef(0);
@@ -84,9 +85,7 @@ export default function OrdersPage() {
     setActionError(null);
     setRestaurantId('');
     setTotalAmount('');
-    setDeliveryAddress('');
-    setDeliveryLatitude('');
-    setDeliveryLongitude('');
+    setDeliveryLocation(EMPTY_DELIVERY_LOCATION);
     setCreating(false);
     setCreateError(null);
     return () => {
@@ -240,26 +239,27 @@ export default function OrdersPage() {
     setCreateError(null);
     setActionMessage(null);
     const amountNum = Number(totalAmount);
-    const latNum = Number(deliveryLatitude);
-    const lngNum = Number(deliveryLongitude);
+    const latNum = deliveryLocation.latitude;
+    const lngNum = deliveryLocation.longitude;
 
-    if (!restaurantId.trim() || !deliveryAddress.trim()) {
-      setCreateError('Restaurant ID and delivery address are required.');
+    if (!restaurantId.trim()) {
+      setCreateError('Restaurant ID is required.');
       return;
     }
     if (!Number.isFinite(amountNum) || amountNum <= 0) {
       setCreateError('Enter a valid positive total amount.');
       return;
     }
-    if (
-      !Number.isFinite(latNum) ||
-      latNum < -90 ||
-      latNum > 90 ||
-      !Number.isFinite(lngNum) ||
-      lngNum < -180 ||
-      lngNum > 180
-    ) {
-      setCreateError('Enter valid latitude (-90 to 90) and longitude (-180 to 180).');
+    if (!isValidCoordinates(latNum, lngNum)) {
+      setCreateError('Please select a valid delivery location on the map.');
+      return;
+    }
+    if (!deliveryLocation.address.trim()) {
+      setCreateError('Delivery address is required.');
+      return;
+    }
+    if (!deliveryLocation.confirmed) {
+      setCreateError('Please confirm your delivery location before placing the order.');
       return;
     }
 
@@ -278,7 +278,7 @@ export default function OrdersPage() {
         {
           restaurantId: restaurantId.trim(),
           totalAmount: amountNum,
-          deliveryAddress: deliveryAddress.trim(),
+          deliveryAddress: deliveryLocation.address.trim(),
           deliveryLatitude: latNum,
           deliveryLongitude: lngNum,
         },
@@ -297,7 +297,8 @@ export default function OrdersPage() {
       syncRecent(response.data, ownerUserId);
       setActionMessage('Order placed successfully with status PLACED (payment pending).');
       setTotalAmount('');
-      setDeliveryAddress('');
+      setDeliveryLocation(EMPTY_DELIVERY_LOCATION);
+      setLocationResetCounter((count) => count + 1);
     } catch (err) {
       if (isAbortError(err) || requestEpochRef.current !== requestEpoch) {
         return;
@@ -560,55 +561,28 @@ export default function OrdersPage() {
               />
             </div>
             <div className="sm:col-span-2">
-              <label htmlFor="order-address" className="block text-xs font-semibold text-slate-700">
-                Delivery Address
-              </label>
-              <input
-                id="order-address"
-                type="text"
-                required
-                maxLength={500}
-                value={deliveryAddress}
-                onChange={(e) => setDeliveryAddress(e.target.value)}
-                placeholder="Street, landmark, city"
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
+              <DeliveryLocationPicker
+                value={deliveryLocation}
+                onChange={(nextLocation) => {
+                  setDeliveryLocation(nextLocation);
+                  if (createError) {
+                    setCreateError(null);
+                  }
+                }}
+                disabled={creating}
+                resetKey={`${activeUserId || 'anon'}:${locationResetCounter}`}
               />
             </div>
-            <div>
-              <label htmlFor="order-lat" className="block text-xs font-semibold text-slate-700">
-                Delivery Latitude
-              </label>
-              <input
-                id="order-lat"
-                type="number"
-                step="any"
-                required
-                value={deliveryLatitude}
-                onChange={(e) => setDeliveryLatitude(e.target.value)}
-                placeholder="28.6315"
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
-              />
-            </div>
-            <div>
-              <label htmlFor="order-lng" className="block text-xs font-semibold text-slate-700">
-                Delivery Longitude
-              </label>
-              <input
-                id="order-lng"
-                type="number"
-                step="any"
-                required
-                value={deliveryLongitude}
-                onChange={(e) => setDeliveryLongitude(e.target.value)}
-                placeholder="77.2167"
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
-              />
-            </div>
-            <div className="sm:col-span-2 flex justify-end">
+            <div className="sm:col-span-2 flex flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
+              {!deliveryLocation.confirmed ? (
+                <span className="text-xs text-slate-500">
+                  Confirm your delivery location above to enable order placement.
+                </span>
+              ) : null}
               <button
                 type="submit"
-                disabled={creating}
-                className="rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-red-700 disabled:opacity-50"
+                disabled={creating || !deliveryLocation.confirmed}
+                className="rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {creating ? 'Placing Order...' : 'Place Order'}
               </button>

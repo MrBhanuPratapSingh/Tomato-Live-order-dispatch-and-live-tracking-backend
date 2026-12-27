@@ -40,6 +40,19 @@ spring:
     port: ${RABBITMQ_PORT:5672}
     username: ${RABBITMQ_USER:}
     password: ${RABBITMQ_PASSWORD:}
+    listener:
+      simple:
+        # Never requeue rejected messages indefinitely; dead-letter to tomato.dispatch.order-ready.dlq after bounded retries.
+        default-requeue-rejected: false
+        concurrency: ${DISPATCH_LISTENER_CONCURRENCY:1}
+        max-concurrency: ${DISPATCH_LISTENER_MAX_CONCURRENCY:1}
+        prefetch: ${DISPATCH_LISTENER_PREFETCH:10}
+        retry:
+          enabled: true
+          max-attempts: ${DISPATCH_LISTENER_MAX_ATTEMPTS:3}
+          initial-interval: ${DISPATCH_LISTENER_RETRY_INITIAL_MS:1000}
+          multiplier: 2.0
+          max-interval: ${DISPATCH_LISTENER_RETRY_MAX_MS:5000}
 
 server:
   port: ${SERVER_PORT:8080}
@@ -55,7 +68,7 @@ app:
     expiration-ms: ${JWT_EXPIRATION_MS:3600000}
   dispatch:
     search-radius-km: ${DISPATCH_SEARCH_RADIUS_KM:5.0}
-    max-candidates: ${DISPATCH_MAX_CANDIDATES:20}
+    max-candidates: ${DISPATCH_MAX_CANDIDATES:100}
     offer-expiry-seconds: ${DISPATCH_OFFER_EXPIRY_SECONDS:30}
     default-rider-capacity: ${DISPATCH_DEFAULT_RIDER_CAPACITY:1}
     expiry-sweep-interval-ms: ${DISPATCH_EXPIRY_SWEEP_INTERVAL_MS:5000}

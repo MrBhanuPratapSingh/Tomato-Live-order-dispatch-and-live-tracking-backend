@@ -273,10 +273,13 @@ class RiderLocationServiceImplTest {
                 any(GeoSearchCommandArgs.class)
         )).thenReturn(new GeoResults<>(List.of(onlineResult, expiredResult)));
 
-        when(valueOperations.get(RiderLocationServiceImpl.lastSeenKey(onlineRiderId)))
-                .thenReturn(String.valueOf(now.minusSeconds(10).toEpochMilli()));
-        when(valueOperations.get(RiderLocationServiceImpl.lastSeenKey(expiredRiderId)))
-                .thenReturn(null);
+        when(valueOperations.multiGet(List.of(
+                RiderLocationServiceImpl.lastSeenKey(onlineRiderId),
+                RiderLocationServiceImpl.lastSeenKey(expiredRiderId)
+        ))).thenReturn(java.util.Arrays.asList(
+                String.valueOf(now.minusSeconds(10).toEpochMilli()),
+                null
+        ));
 
         List<NearbyRiderResponse> nearby = service.findNearbyOnlineRiders(28.6139, 77.2090, 5.0, 10);
 
@@ -285,6 +288,7 @@ class RiderLocationServiceImplTest {
         assertEquals(28.6140, nearby.get(0).latitude());
         assertEquals(77.2100, nearby.get(0).longitude());
         assertEquals(0.5, nearby.get(0).distanceKm());
+        verify(valueOperations, never()).get(any(String.class));
         verify(geoOperations).remove(RiderLocationServiceImpl.RIDERS_GEO_KEY, expiredRiderId.toString());
         verify(geoOperations, never()).remove(RiderLocationServiceImpl.RIDERS_GEO_KEY, onlineRiderId.toString());
     }
@@ -311,17 +315,181 @@ class RiderLocationServiceImplTest {
                 any(GeoSearchCommandArgs.class)
         )).thenReturn(new GeoResults<>(List.of(onlineResult, expiredResult)));
 
-        when(valueOperations.get(RiderLocationServiceImpl.lastSeenKey(onlineRiderId)))
-                .thenReturn(String.valueOf(now.minusSeconds(10).toEpochMilli()));
-        when(valueOperations.get(RiderLocationServiceImpl.lastSeenKey(expiredRiderId)))
-                .thenReturn(null);
+        when(valueOperations.multiGet(List.of(
+                RiderLocationServiceImpl.lastSeenKey(onlineRiderId),
+                RiderLocationServiceImpl.lastSeenKey(expiredRiderId)
+        ))).thenReturn(java.util.Arrays.asList(
+                String.valueOf(now.minusSeconds(10).toEpochMilli()),
+                null
+        ));
 
         int count = service.countNearbyOnlineRiders(28.6139, 77.2090, 5.0, 10);
 
         assertEquals(1, count);
+        verify(valueOperations, never()).get(any(String.class));
         verify(geoOperations, never()).remove(any(String.class), any(String.class));
         verify(geoOperations, never()).add(any(String.class), any(Point.class), any(String.class));
         verify(valueOperations, never()).set(any(String.class), any(String.class), any(Duration.class));
+    }
+
+    @Test
+    void findNearbyOnlineRidersFindsEligibleRidersBehindTwentyFiveStaleRidersAndPreservesDistanceOrder() {
+        Instant now = clock.instant();
+        List<GeoResult<GeoLocation<String>>> allResults = new java.util.ArrayList<>();
+        List<UUID> staleRiderIds = new java.util.ArrayList<>();
+        List<String> expectedValues = new java.util.ArrayList<>();
+
+        for (int i = 0; i < 25; i++) {
+            UUID staleId = UUID.randomUUID();
+            staleRiderIds.add(staleId);
+            allResults.add(new GeoResult<>(
+                    new GeoLocation<>(staleId.toString(), new Point(77.2090 + i * 0.0001, 28.6139)),
+                    new Distance(0.1 + i * 0.01, Metrics.KILOMETERS)
+            ));
+            expectedValues.add(null);
+        }
+
+        UUID onlineNear = UUID.randomUUID();
+        UUID onlineFar = UUID.randomUUID();
+        allResults.add(new GeoResult<>(
+                new GeoLocation<>(onlineNear.toString(), new Point(77.2150, 28.6180)),
+                new Distance(1.2, Metrics.KILOMETERS)
+        ));
+        allResults.add(new GeoResult<>(
+                new GeoLocation<>(onlineFar.toString(), new Point(77.2200, 28.6220)),
+                new Distance(2.5, Metrics.KILOMETERS)
+        ));
+        expectedValues.add(String.valueOf(now.minusSeconds(5).toEpochMilli()));
+        expectedValues.add(String.valueOf(now.minusSeconds(15).toEpochMilli()));
+
+        when(valueOperations.multiGet(any())).thenReturn(expectedValues);
+
+        when(geoOperations.search(
+                eq(RiderLocationServiceImpl.RIDERS_GEO_KEY),
+                any(GeoReference.class),
+                any(Distance.class),
+                any(GeoSearchCommandArgs.class)
+        )).thenAnswer(inv -> {
+            GeoSearchCommandArgs args = inv.getArgument(3);
+            long requestedLimit = args.getLimit() != null ? args.getLimit() : allResults.size();
+            return new GeoResults<>(allResults.subList(0, (int) Math.min(requestedLimit, allResults.size())));
+        });
+
+        List<NearbyRiderResponse> nearby = service.findNearbyOnlineRiders(28.6139, 77.2090, 5.0, 20);
+
+        assertEquals(2, nearby.size());
+        assertEquals(onlineNear, nearby.get(0).riderId());
+        assertEquals(1.2, nearby.get(0).distanceKm());
+        assertEquals(onlineFar, nearby.get(1).riderId());
+        assertEquals(2.5, nearby.get(1).distanceKm());
+        verify(valueOperations, org.mockito.Mockito.times(1)).multiGet(any());
+        verify(valueOperations, never()).get(any(String.class));
+        for (UUID staleId : staleRiderIds) {
+            verify(geoOperations).remove(RiderLocationServiceImpl.RIDERS_GEO_KEY, staleId.toString());
+        }
+        verify(geoOperations, never()).remove(RiderLocationServiceImpl.RIDERS_GEO_KEY, onlineNear.toString());
+        verify(geoOperations, never()).remove(RiderLocationServiceImpl.RIDERS_GEO_KEY, onlineFar.toString());
+    }
+
+    @Test
+    void countNearbyOnlineRidersSeesOnlineRidersBehindTwentyFiveStaleRidersWithoutPruning() {
+        Instant now = clock.instant();
+        List<GeoResult<GeoLocation<String>>> allResults = new java.util.ArrayList<>();
+        List<String> expectedValues = new java.util.ArrayList<>();
+
+        for (int i = 0; i < 25; i++) {
+            UUID staleId = UUID.randomUUID();
+            allResults.add(new GeoResult<>(
+                    new GeoLocation<>(staleId.toString(), new Point(77.2090, 28.6139)),
+                    new Distance(0.1 + i * 0.01, Metrics.KILOMETERS)
+            ));
+            expectedValues.add(null);
+        }
+
+        UUID onlineId = UUID.randomUUID();
+        allResults.add(new GeoResult<>(
+                new GeoLocation<>(onlineId.toString(), new Point(77.2150, 28.6180)),
+                new Distance(1.5, Metrics.KILOMETERS)
+        ));
+        expectedValues.add(String.valueOf(now.minusSeconds(5).toEpochMilli()));
+
+        when(valueOperations.multiGet(any())).thenReturn(expectedValues);
+
+        when(geoOperations.search(
+                eq(RiderLocationServiceImpl.RIDERS_GEO_KEY),
+                any(GeoReference.class),
+                any(Distance.class),
+                any(GeoSearchCommandArgs.class)
+        )).thenReturn(new GeoResults<>(allResults));
+
+        int count = service.countNearbyOnlineRiders(28.6139, 77.2090, 5.0, 20);
+
+        assertEquals(1, count);
+        verify(valueOperations, org.mockito.Mockito.times(1)).multiGet(any());
+        verify(valueOperations, never()).get(any(String.class));
+        verify(geoOperations, never()).remove(any(String.class), any(String.class));
+    }
+
+    @Test
+    void findNearbyOnlineRidersRespectsLimitAndReturnsEmptyWhenAllOffline() {
+        Instant now = clock.instant();
+        UUID staleId = UUID.randomUUID();
+        UUID online1 = UUID.randomUUID();
+        UUID online2 = UUID.randomUUID();
+
+        when(geoOperations.search(
+                eq(RiderLocationServiceImpl.RIDERS_GEO_KEY),
+                any(GeoReference.class),
+                any(Distance.class),
+                any(GeoSearchCommandArgs.class)
+        )).thenReturn(new GeoResults<>(List.of(
+                new GeoResult<>(new GeoLocation<>(staleId.toString(), new Point(77.2091, 28.6139)), new Distance(0.1, Metrics.KILOMETERS)),
+                new GeoResult<>(new GeoLocation<>(online1.toString(), new Point(77.2092, 28.6139)), new Distance(0.2, Metrics.KILOMETERS)),
+                new GeoResult<>(new GeoLocation<>(online2.toString(), new Point(77.2093, 28.6139)), new Distance(0.3, Metrics.KILOMETERS))
+        )));
+        when(valueOperations.multiGet(any())).thenReturn(java.util.Arrays.asList(
+                null,
+                String.valueOf(now.minusSeconds(5).toEpochMilli()),
+                String.valueOf(now.minusSeconds(5).toEpochMilli())
+        ));
+
+        List<NearbyRiderResponse> limited = service.findNearbyOnlineRiders(28.6139, 77.2090, 5.0, 1);
+        assertEquals(1, limited.size());
+        assertEquals(online1, limited.get(0).riderId());
+    }
+
+    @Test
+    void findNearbyOnlineRidersHandlesNullMultiGetAndMalformedOrExpiredValuesSafely() {
+        Instant now = clock.instant();
+        UUID riderNull = UUID.randomUUID();
+        UUID riderMalformed = UUID.randomUUID();
+        UUID riderExpired = UUID.randomUUID();
+        UUID riderOnline = UUID.randomUUID();
+
+        when(geoOperations.search(
+                eq(RiderLocationServiceImpl.RIDERS_GEO_KEY),
+                any(GeoReference.class),
+                any(Distance.class),
+                any(GeoSearchCommandArgs.class)
+        )).thenReturn(new GeoResults<>(List.of(
+                new GeoResult<>(new GeoLocation<>(riderNull.toString(), new Point(77.2091, 28.6139)), new Distance(0.1, Metrics.KILOMETERS)),
+                new GeoResult<>(new GeoLocation<>(riderMalformed.toString(), new Point(77.2092, 28.6139)), new Distance(0.2, Metrics.KILOMETERS)),
+                new GeoResult<>(new GeoLocation<>(riderExpired.toString(), new Point(77.2093, 28.6139)), new Distance(0.3, Metrics.KILOMETERS)),
+                new GeoResult<>(new GeoLocation<>(riderOnline.toString(), new Point(77.2094, 28.6139)), new Distance(0.4, Metrics.KILOMETERS))
+        )));
+
+        when(valueOperations.multiGet(any())).thenReturn(null);
+        assertTrue(service.findNearbyOnlineRiders(28.6139, 77.2090, 5.0, 10).isEmpty());
+
+        when(valueOperations.multiGet(any())).thenReturn(java.util.Arrays.asList(
+                null,
+                "not-a-timestamp",
+                String.valueOf(now.minusSeconds(61).toEpochMilli()),
+                String.valueOf(now.minusSeconds(60).toEpochMilli())
+        ));
+        List<NearbyRiderResponse> nearby = service.findNearbyOnlineRiders(28.6139, 77.2090, 5.0, 10);
+        assertEquals(1, nearby.size());
+        assertEquals(riderOnline, nearby.get(0).riderId());
     }
 
     @Test

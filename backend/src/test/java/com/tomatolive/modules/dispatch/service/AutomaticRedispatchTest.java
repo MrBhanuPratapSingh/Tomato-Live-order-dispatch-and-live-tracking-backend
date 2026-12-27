@@ -261,17 +261,18 @@ class AutomaticRedispatchTest {
                 .thenReturn(Optional.of(new RestaurantLocation(restaurantId, LAT, LNG)));
         when(riderLocationService.findNearbyOnlineRiders(LAT, LNG, 5.0, 20))
                 .thenReturn(List.of(new NearbyRiderResponse(riderId, LAT, LNG, 0.2, clock.instant())));
-        when(riderLocationService.isRiderOnline(riderId)).thenReturn(true);
 
         // Pass 1: rider at full capacity (1/1) -> skipped, no offer created.
-        when(profileRepository.findById(riderId))
-                .thenReturn(Optional.of(new RiderDispatchProfile(riderId, 1, 1)));
+        when(profileRepository.findAllById(List.of(riderId)))
+                .thenReturn(List.of(new RiderDispatchProfile(riderId, 1, 1)));
+        when(offerRepository.countPendingOffersByRiderIds(eq(List.of(riderId)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of());
         dispatchService.processOrderReady(event);
         verify(offerRepository, never()).saveAndFlush(any(RiderOffer.class));
 
         // Pass 2: capacity released (0/1) -> redispatch offers the order to the same rider!
-        when(profileRepository.findById(riderId))
-                .thenReturn(Optional.of(new RiderDispatchProfile(riderId, 1, 0)));
+        when(profileRepository.findAllById(List.of(riderId)))
+                .thenReturn(List.of(new RiderDispatchProfile(riderId, 1, 0)));
         when(offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)).thenReturn(false);
         when(offerRepository.saveAndFlush(any(RiderOffer.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -314,9 +315,10 @@ class AutomaticRedispatchTest {
                 new NearbyRiderResponse(rejectedRiderId, LAT, LNG, 0.1, clock.instant()),
                 new NearbyRiderResponse(freshRiderId, LAT, LNG, 0.8, clock.instant())
         ));
-        lenient().when(riderLocationService.isRiderOnline(any())).thenReturn(true);
-        when(profileRepository.findById(freshRiderId))
-                .thenReturn(Optional.of(new RiderDispatchProfile(freshRiderId, 1, 0)));
+        when(profileRepository.findAllById(List.of(freshRiderId)))
+                .thenReturn(List.of(new RiderDispatchProfile(freshRiderId, 1, 0)));
+        when(offerRepository.countPendingOffersByRiderIds(eq(List.of(freshRiderId)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of());
         when(offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)).thenReturn(false);
         when(offerRepository.saveAndFlush(any(RiderOffer.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -363,9 +365,10 @@ class AutomaticRedispatchTest {
         when(offerRepository.findByOrderId(orderId)).thenReturn(List.of());
         when(riderLocationService.findNearbyOnlineRiders(LAT, LNG, 5.0, 20))
                 .thenReturn(List.of(new NearbyRiderResponse(riderId, LAT, LNG, 0.2, clock.instant())));
-        when(riderLocationService.isRiderOnline(riderId)).thenReturn(true);
-        when(profileRepository.findById(riderId))
-                .thenReturn(Optional.of(new RiderDispatchProfile(riderId, 1, 0)));
+        when(profileRepository.findAllById(List.of(riderId)))
+                .thenReturn(List.of(new RiderDispatchProfile(riderId, 1, 0)));
+        when(offerRepository.countPendingOffersByRiderIds(eq(List.of(riderId)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of());
         when(offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)).thenReturn(false);
         when(offerRepository.saveAndFlush(any(RiderOffer.class)))
                 .thenThrow(new DataIntegrityViolationException("uk_rider_offers_one_pending_per_order"));

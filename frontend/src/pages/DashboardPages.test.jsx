@@ -11,6 +11,8 @@ import SupportPage from './SupportPage.jsx';
 const mockUseAuth = vi.fn();
 const mockApiGet = vi.fn();
 const mockApiPost = vi.fn();
+const mockSearchAddresses = vi.fn();
+const mockReverseGeocode = vi.fn();
 
 vi.mock('../context/AuthContext.jsx', () => ({
   useAuth: () => mockUseAuth(),
@@ -22,6 +24,30 @@ vi.mock('../api/client.js', () => ({
     get: (...args) => mockApiGet(...args),
     post: (...args) => mockApiPost(...args),
   },
+}));
+
+vi.mock('../utils/geocoding.js', async () => {
+  const actual = await vi.importActual('../utils/geocoding.js');
+  return {
+    ...actual,
+    searchAddresses: (...args) => mockSearchAddresses(...args),
+    reverseGeocode: (...args) => mockReverseGeocode(...args),
+  };
+});
+
+vi.mock('react-leaflet', () => ({
+  MapContainer: ({ children }) => <div data-testid="mock-leaflet-map">{children}</div>,
+  TileLayer: () => null,
+  Circle: () => null,
+  CircleMarker: () => null,
+  Popup: ({ children }) => <div>{children}</div>,
+  Marker: ({ position, children }) => (
+    <div data-testid="mock-marker" data-position={position?.join(',')}>
+      {children}
+    </div>
+  ),
+  useMap: () => ({ setView: vi.fn(), getZoom: () => 5 }),
+  useMapEvents: () => null,
 }));
 
 function renderApp(initialEntry) {
@@ -47,6 +73,8 @@ describe('Redesigned dashboard and operations pages', () => {
     vi.clearAllMocks();
     window.localStorage.clear();
     clearRecentOrders();
+    mockSearchAddresses.mockResolvedValue([]);
+    mockReverseGeocode.mockResolvedValue(null);
     mockApiGet.mockImplementation((url) => {
       if (url === '/api/health') {
         return Promise.resolve({ data: { status: 'UP' } });
@@ -511,7 +539,15 @@ describe('Redesigned dashboard and operations pages', () => {
     expect(badge).toHaveClass('bg-rose-50', 'text-rose-700', 'border-rose-200');
   });
 
-  it('clears all six OrdersPage form inputs when authenticated user changes', async () => {
+  it('clears all OrdersPage form and location selector fields when authenticated user changes', async () => {
+    mockSearchAddresses.mockResolvedValueOnce([
+      {
+        id: 'addr-a',
+        displayName: 'Private Road 42, New Delhi',
+        latitude: 28.6315,
+        longitude: 77.2167,
+      },
+    ]);
     mockUseAuth.mockReturnValue({
       isAuthenticated: true,
       user: { userId: 'cust-a', email: 'a@example.com', role: 'CUSTOMER' },
@@ -523,16 +559,17 @@ describe('Redesigned dashboard and operations pages', () => {
     fireEvent.change(screen.getByLabelText('Order UUID'), { target: { value: 'order-user-a' } });
     fireEvent.change(screen.getByLabelText('Restaurant UUID'), { target: { value: 'rest-user-a' } });
     fireEvent.change(screen.getByLabelText('Total Amount'), { target: { value: '350.50' } });
-    fireEvent.change(screen.getByLabelText('Delivery Address'), { target: { value: 'Private Road 42' } });
-    fireEvent.change(screen.getByLabelText('Delivery Latitude'), { target: { value: '28.6315' } });
-    fireEvent.change(screen.getByLabelText('Delivery Longitude'), { target: { value: '77.2167' } });
+    fireEvent.change(screen.getByLabelText('Search Delivery Address'), {
+      target: { value: 'Private Road' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Private Road 42, New Delhi/i }));
 
     expect(screen.getByLabelText('Order UUID').value).toBe('order-user-a');
     expect(screen.getByLabelText('Restaurant UUID').value).toBe('rest-user-a');
     expect(screen.getByLabelText('Total Amount').value).toBe('350.50');
-    expect(screen.getByLabelText('Delivery Address').value).toBe('Private Road 42');
-    expect(screen.getByLabelText('Delivery Latitude').value).toBe('28.6315');
-    expect(screen.getByLabelText('Delivery Longitude').value).toBe('77.2167');
+    expect(screen.getByLabelText('Delivery Address').value).toBe('Private Road 42, New Delhi');
+    expect(screen.getByTestId('selected-coordinates')).toHaveTextContent('28.631500, 77.216700');
 
     // Switch to another CUSTOMER account without unmounting OrdersPage.
     mockUseAuth.mockReturnValue({
@@ -554,9 +591,93 @@ describe('Redesigned dashboard and operations pages', () => {
       expect(screen.getByLabelText('Order UUID').value).toBe('');
       expect(screen.getByLabelText('Restaurant UUID').value).toBe('');
       expect(screen.getByLabelText('Total Amount').value).toBe('');
+      expect(screen.getByLabelText('Search Delivery Address').value).toBe('');
       expect(screen.getByLabelText('Delivery Address').value).toBe('');
-      expect(screen.getByLabelText('Delivery Latitude').value).toBe('');
-      expect(screen.getByLabelText('Delivery Longitude').value).toBe('');
+      expect(screen.getByTestId('selected-coordinates')).toHaveTextContent('Not selected yet');
     });
+  });
+
+  it('requires confirmed delivery location and posts exact POST /api/orders payload with Idempotency-Key', async () => {
+    mockSearchAddresses.mockResolvedValueOnce([
+      {
+        id: 'cp-1',
+        displayName: 'Connaught Place, New Delhi, 110001',
+        latitude: 28.6315,
+        longitude: 77.2167,
+      },
+    ]);
+    mockApiPost.mockResolvedValueOnce({
+      data: {
+        orderId: 'order-created-1',
+        customerId: 'cust-1',
+        restaurantId: 'rest-123',
+        status: 'PLACED',
+        totalAmount: 425.5,
+        deliveryAddress: 'Connaught Place, New Delhi, 110001',
+        deliveryLatitude: 28.6315,
+        deliveryLongitude: 77.2167,
+        createdAt: '2026-12-25T10:00:00Z',
+      },
+    });
+    mockUseAuth.mockReturnValue({
+      isAuthenticated: true,
+      user: { userId: 'cust-1', email: 'c@example.com', role: 'CUSTOMER' },
+      logout: vi.fn(),
+    });
+
+    renderApp('/orders');
+
+    expect(screen.queryByLabelText('Delivery Latitude')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Delivery Longitude')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Place Order' })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Restaurant UUID'), { target: { value: 'rest-123' } });
+    fireEvent.change(screen.getByLabelText('Total Amount'), { target: { value: '425.50' } });
+
+    fireEvent.change(screen.getByLabelText('Search Delivery Address'), {
+      target: { value: 'Connaught Place' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    fireEvent.click(
+      await screen.findByRole('option', { name: /Connaught Place, New Delhi, 110001/i })
+    );
+
+    // Still disabled until customer explicitly verifies entrance pin and confirms.
+    expect(screen.getByRole('button', { name: 'Confirm Delivery Location' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Place Order' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: /I confirm this map pin/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delivery Location' }));
+    expect(await screen.findByText('Delivery location confirmed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Place Order' })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Place Order' }));
+
+    await waitFor(() => {
+      expect(mockApiPost).toHaveBeenCalledWith(
+        '/api/orders',
+        {
+          restaurantId: 'rest-123',
+          totalAmount: 425.5,
+          deliveryAddress: 'Connaught Place, New Delhi, 110001',
+          deliveryLatitude: 28.6315,
+          deliveryLongitude: 77.2167,
+        },
+        expect.objectContaining({
+          headers: {
+            'Idempotency-Key': expect.any(String),
+          },
+          signal: expect.any(AbortSignal),
+        })
+      );
+    });
+
+    const idempotencyKey = mockApiPost.mock.calls[0][2].headers['Idempotency-Key'];
+    expect(idempotencyKey.length).toBeGreaterThan(8);
+    expect(
+      await screen.findByText(/Order placed successfully with status PLACED/i)
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('selected-coordinates')).toHaveTextContent('Not selected yet');
+    expect(screen.getByRole('button', { name: 'Place Order' })).toBeDisabled();
   });
 });

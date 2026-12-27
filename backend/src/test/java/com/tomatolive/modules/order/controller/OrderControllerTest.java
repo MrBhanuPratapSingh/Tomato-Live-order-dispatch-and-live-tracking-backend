@@ -23,6 +23,7 @@ import com.tomatolive.modules.order.dto.OrderResponse;
 import com.tomatolive.modules.order.dto.RedispatchResponse;
 import com.tomatolive.modules.order.dto.UpdateOrderStatusRequest;
 import com.tomatolive.modules.order.enums.OrderStatus;
+import com.tomatolive.modules.order.enums.PaymentStatus;
 import com.tomatolive.modules.order.exception.IdempotencyConflictException;
 import com.tomatolive.modules.order.exception.InvalidOrderStatusTransitionException;
 import com.tomatolive.modules.order.exception.OrderConflictException;
@@ -109,6 +110,8 @@ class OrderControllerTest {
                 customer.getUserId(),
                 restaurantId,
                 OrderStatus.PLACED,
+                PaymentStatus.PENDING,
+                null,
                 new BigDecimal("450.00"),
                 "221B Baker Street",
                 12.9716,
@@ -125,10 +128,14 @@ class OrderControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.id").value(orderId.toString()))
                 .andExpect(jsonPath("$.orderId").value(orderId.toString()))
                 .andExpect(jsonPath("$.customerId").value(customer.getUserId().toString()))
                 .andExpect(jsonPath("$.restaurantId").value(restaurantId.toString()))
                 .andExpect(jsonPath("$.status").value("PLACED"))
+                .andExpect(jsonPath("$.paymentStatus").value("PENDING"))
+                .andExpect(jsonPath("$.assignedRiderId").isEmpty())
+                .andExpect(jsonPath("$.total").value(450.00))
                 .andExpect(jsonPath("$.totalAmount").value(450.00));
 
         verify(orderService).createOrder(eq(customer), any(CreateOrderRequest.class), eq("idem-123"));
@@ -148,7 +155,11 @@ class OrderControllerTest {
                         .header("Idempotency-Key", "idem-123")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"))
+                .andExpect(jsonPath("$.message").value("Authentication required."))
+                .andExpect(jsonPath("$.path").value("/api/orders"));
 
         verifyNoInteractions(orderService);
     }
@@ -294,6 +305,8 @@ class OrderControllerTest {
                 UUID.randomUUID(),
                 restaurant.getUserId(),
                 OrderStatus.ACCEPTED,
+                PaymentStatus.PAID,
+                null,
                 new BigDecimal("300.00"),
                 "221B Baker Street",
                 12.9716,
@@ -309,8 +322,12 @@ class OrderControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"status\":\"ACCEPTED\"}"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(orderId.toString()))
                 .andExpect(jsonPath("$.orderId").value(orderId.toString()))
-                .andExpect(jsonPath("$.status").value("ACCEPTED"));
+                .andExpect(jsonPath("$.status").value("ACCEPTED"))
+                .andExpect(jsonPath("$.paymentStatus").value("PAID"))
+                .andExpect(jsonPath("$.total").value(300.00))
+                .andExpect(jsonPath("$.totalAmount").value(300.00));
     }
 
     @Test
@@ -410,11 +427,14 @@ class OrderControllerTest {
         UUID orderId = UUID.fromString("ec19b18f-e2f6-4d81-8dc4-b313eaa245fe");
         UUID restaurantId = UUID.randomUUID();
 
+        UUID assignedRiderId = UUID.randomUUID();
         OrderResponse response = new OrderResponse(
                 orderId,
                 customer.getUserId(),
                 restaurantId,
-                OrderStatus.PLACED,
+                OrderStatus.READY,
+                PaymentStatus.PAID,
+                assignedRiderId,
                 new BigDecimal("450.00"),
                 "221B Baker Street",
                 12.9716,
@@ -427,10 +447,14 @@ class OrderControllerTest {
         mockMvc.perform(get("/api/orders/{id}", orderId)
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(orderId.toString()))
                 .andExpect(jsonPath("$.orderId").value(orderId.toString()))
                 .andExpect(jsonPath("$.customerId").value(customer.getUserId().toString()))
                 .andExpect(jsonPath("$.restaurantId").value(restaurantId.toString()))
-                .andExpect(jsonPath("$.status").value("PLACED"))
+                .andExpect(jsonPath("$.status").value("READY"))
+                .andExpect(jsonPath("$.paymentStatus").value("PAID"))
+                .andExpect(jsonPath("$.assignedRiderId").value(assignedRiderId.toString()))
+                .andExpect(jsonPath("$.total").value(450.00))
                 .andExpect(jsonPath("$.totalAmount").value(450.00));
     }
 

@@ -16,7 +16,7 @@ public class DispatchProperties {
 
     public DispatchProperties(
             @Value("${app.dispatch.search-radius-km:5.0}") double searchRadiusKm,
-            @Value("${app.dispatch.max-candidates:20}") int maxCandidates,
+            @Value("${app.dispatch.max-candidates:100}") int maxCandidates,
             @Value("${app.dispatch.offer-expiry-seconds:30}") long offerExpirySeconds,
             @Value("${app.dispatch.default-rider-capacity:1}") int defaultRiderCapacity
     ) {

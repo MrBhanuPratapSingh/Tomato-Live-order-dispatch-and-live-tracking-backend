@@ -4,6 +4,7 @@ import com.tomatolive.modules.dispatch.entity.RiderOffer;
 import com.tomatolive.modules.dispatch.enums.OfferStatus;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,4 +42,28 @@ public interface RiderOfferRepository extends JpaRepository<RiderOffer, UUID> {
     List<RiderOffer> findByStatusAndExpiresAtLessThanEqual(OfferStatus status, LocalDateTime now);
 
     boolean existsByOrderIdAndStatus(UUID orderId, OfferStatus status);
+
+    long countByRiderIdAndStatusAndExpiresAtAfter(UUID riderId, OfferStatus status, LocalDateTime now);
+
+    interface RiderPendingOfferCount {
+        UUID getRiderId();
+
+        long getPendingCount();
+    }
+
+    /**
+     * Returns active unexpired pending offer counts grouped by rider ID in a single query.
+     * Riders with zero matching pending offers are omitted from the returned list.
+     */
+    @Query("SELECT ro.riderId AS riderId, COUNT(ro) AS pendingCount "
+            + "FROM RiderOffer ro "
+            + "WHERE ro.riderId IN :riderIds "
+            + "AND ro.status = :status "
+            + "AND ro.expiresAt > :now "
+            + "GROUP BY ro.riderId")
+    List<RiderPendingOfferCount> countPendingOffersByRiderIds(
+            @Param("riderIds") Collection<UUID> riderIds,
+            @Param("status") OfferStatus status,
+            @Param("now") LocalDateTime now
+    );
 }

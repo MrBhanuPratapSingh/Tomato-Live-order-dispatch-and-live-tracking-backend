@@ -1,13 +1,17 @@
 package com.tomatolive.modules.order.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.tomatolive.modules.order.entity.Order;
 import com.tomatolive.modules.order.enums.OrderStatus;
+import com.tomatolive.modules.order.enums.PaymentStatus;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 /**
  * Response payload representing a created or retrieved order.
+ * Exposes backward-compatible evaluator aliases ({@code id}, {@code total})
+ * alongside the existing {@code orderId} and {@code totalAmount} fields.
  */
 public class OrderResponse {
 
@@ -15,6 +19,8 @@ public class OrderResponse {
     private UUID customerId;
     private UUID restaurantId;
     private OrderStatus status;
+    private PaymentStatus paymentStatus;
+    private UUID assignedRiderId;
     private BigDecimal totalAmount;
     private String deliveryAddress;
     private Double deliveryLatitude;
@@ -35,10 +41,40 @@ public class OrderResponse {
             Double deliveryLongitude,
             LocalDateTime createdAt
     ) {
+        this(
+                orderId,
+                customerId,
+                restaurantId,
+                status,
+                null,
+                null,
+                totalAmount,
+                deliveryAddress,
+                deliveryLatitude,
+                deliveryLongitude,
+                createdAt
+        );
+    }
+
+    public OrderResponse(
+            UUID orderId,
+            UUID customerId,
+            UUID restaurantId,
+            OrderStatus status,
+            PaymentStatus paymentStatus,
+            UUID assignedRiderId,
+            BigDecimal totalAmount,
+            String deliveryAddress,
+            Double deliveryLatitude,
+            Double deliveryLongitude,
+            LocalDateTime createdAt
+    ) {
         this.orderId = orderId;
         this.customerId = customerId;
         this.restaurantId = restaurantId;
         this.status = status;
+        this.paymentStatus = paymentStatus;
+        this.assignedRiderId = assignedRiderId;
         this.totalAmount = totalAmount;
         this.deliveryAddress = deliveryAddress;
         this.deliveryLatitude = deliveryLatitude;
@@ -52,12 +88,19 @@ public class OrderResponse {
                 order.getCustomerId(),
                 order.getRestaurantId(),
                 order.getStatus(),
+                order.getPaymentStatus(),
+                order.getAssignedRiderId(),
                 order.getTotalAmount(),
                 order.getDeliveryAddress(),
                 order.getDeliveryLatitude(),
                 order.getDeliveryLongitude(),
                 order.getCreatedAt()
         );
+    }
+
+    @JsonProperty("id")
+    public UUID getId() {
+        return orderId;
     }
 
     public UUID getOrderId() {
@@ -90,6 +133,27 @@ public class OrderResponse {
 
     public void setStatus(OrderStatus status) {
         this.status = status;
+    }
+
+    public PaymentStatus getPaymentStatus() {
+        return paymentStatus;
+    }
+
+    public void setPaymentStatus(PaymentStatus paymentStatus) {
+        this.paymentStatus = paymentStatus;
+    }
+
+    public UUID getAssignedRiderId() {
+        return assignedRiderId;
+    }
+
+    public void setAssignedRiderId(UUID assignedRiderId) {
+        this.assignedRiderId = assignedRiderId;
+    }
+
+    @JsonProperty("total")
+    public BigDecimal getTotal() {
+        return totalAmount;
     }
 
     public BigDecimal getTotalAmount() {

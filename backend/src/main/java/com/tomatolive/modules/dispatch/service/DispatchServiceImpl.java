@@ -34,8 +34,10 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -203,21 +205,63 @@ public class DispatchServiceImpl implements DispatchService {
                 properties.getMaxCandidates()
         );
 
+        List<UUID> candidateIds = new ArrayList<>();
+        for (NearbyRiderResponse candidate : nearbyRiders) {
+            UUID candidateId = candidate.riderId();
+            if (!prep.excludedRiderIds().contains(candidateId)) {
+                candidateIds.add(candidateId);
+            }
+        }
+
+        if (candidateIds.isEmpty()) {
+            log.info("No eligible online rider with available capacity found for orderId={}", orderId);
+            return;
+        }
+
+        // Batch-load rider profiles and grouped pending offer counts to avoid N+1 database queries.
+        Map<UUID, RiderDispatchProfile> profilesById = new HashMap<>();
+        for (RiderDispatchProfile profile : profileRepository.findAllById(candidateIds)) {
+            if (profile != null && profile.getRiderId() != null) {
+                profilesById.put(profile.getRiderId(), profile);
+            }
+        }
+
+        Map<UUID, Long> pendingCountsByRiderId = new HashMap<>();
+        for (RiderOfferRepository.RiderPendingOfferCount row :
+                offerRepository.countPendingOffersByRiderIds(candidateIds, OfferStatus.PENDING, now)) {
+            if (row != null && row.getRiderId() != null) {
+                pendingCountsByRiderId.put(row.getRiderId(), row.getPendingCount());
+            }
+        }
+
+        // findNearbyOnlineRiders() already verified 60s online presence via Redis MGET; no redundant per-rider GET.
         NearbyRiderResponse selectedCandidate = null;
+        NearbyRiderResponse fallbackCandidate = null;
         for (NearbyRiderResponse candidate : nearbyRiders) {
             UUID candidateId = candidate.riderId();
             if (prep.excludedRiderIds().contains(candidateId)) {
                 continue;
             }
-            if (!riderLocationService.isRiderOnline(candidateId)) {
-                continue;
+            RiderDispatchProfile profile = profilesById.get(candidateId);
+            if (profile == null) {
+                profile = getOrCreateProfile(candidateId);
             }
-            RiderDispatchProfile profile = getOrCreateProfile(candidateId);
             if (!profile.hasAvailableCapacity()) {
                 continue;
             }
-            selectedCandidate = candidate;
-            break;
+            if (fallbackCandidate == null) {
+                fallbackCandidate = candidate;
+            }
+            // Prefer the nearest rider who still has unoffered capacity (active + pending < max)
+            // to avoid piling concurrent burst offers onto a single closest rider.
+            long activePendingOffers = pendingCountsByRiderId.getOrDefault(candidateId, 0L);
+            if (profile.getActiveOrderCount() + activePendingOffers < profile.getMaxCapacity()) {
+                selectedCandidate = candidate;
+                break;
+            }
+        }
+        if (selectedCandidate == null) {
+            selectedCandidate = fallbackCandidate;
         }
 
         if (selectedCandidate == null) {

@@ -102,6 +102,14 @@ npm install
 npm run dev
 ```
 
+## Live Production Deployment
+
+- **Production URL:** `https://tomato-live-demo.duckdns.org/`
+- **API Health:** `https://tomato-live-demo.duckdns.org/api/health`
+- **Actuator Health:** `https://tomato-live-demo.duckdns.org/actuator/health`
+- **OpenAPI / Swagger UI:** `https://tomato-live-demo.duckdns.org/docs`
+- **OpenAPI JSON:** `https://tomato-live-demo.duckdns.org/v3/api-docs`
+
 ## Local URLs
 
 | Service | URL |
@@ -147,14 +155,15 @@ npm test
 npm run build
 ```
 
-### Verified Test Results (25 December 2026)
+### Verified Test Results (27 December 2026)
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml test` | **361 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** (updated after removing temporary `JwtTestController` and its 2 dedicated tests; see [AI_USAGE.md](AI_USAGE.md)) |
-| Frontend (Vitest + React Testing Library) | `npm --prefix frontend test` | **10 test files passed, 67 tests passed, 0 failed** |
-| Frontend production bundle | `npm --prefix frontend run build` | **`vite build` succeeded in 8.98s** (`dist/assets/index-CBG_GMlw.js 594.87 kB`, existing `>500 kB` chunk-size warning remains) |
-| Live order cancellation (`POST /api/orders/{id}/cancel`) | `backend\test-order-cancellation.ps1` | **Verified** — 1st call returned HTTP `200` (`CANCELLED`), 2nd call returned HTTP `200` (`alreadyCancelled: true`), PostgreSQL confirmed `CANCELLED` with other orders, total offers, and rider capacity unchanged |
+| Backend (JUnit 5 + Spring Boot slice/unit/integration tests) | `mvn -f backend\pom.xml test` | **370 tests run, 0 failures, 0 errors, 0 skipped — `BUILD SUCCESS`** |
+| Frontend (Vitest + React Testing Library) | `npm --prefix frontend test` | **14 test files passed, 108 tests passed, 0 failed** |
+| Frontend production bundle | `npm --prefix frontend run build` | **`vite build` succeeded in 10.99s** (`dist/assets/index-Dlm9ub-w.js 635.62 kB`, existing `>500 kB` chunk-size warning remains) |
+| G2 local load simulation (`100` moving riders, `200` orders, `capacity=3`) | `node scripts/simulate-load.mjs --riders 100 --orders 200 --rider-capacity 3` | **200/200 assigned, 0 duplicates, 0 capacity violations** (Run 2: `16.26s` avg / `32.82s` p95; Run 3 post-batching: `8.18s` avg / `9.33s` p95) |
+| Live order cancellation (`POST /api/orders/{id}/cancel`) | `backend\test-order-cancellation.ps1` | **Previously verified locally** — 1st call returned HTTP `200` (`CANCELLED`), 2nd call returned HTTP `200` (`alreadyCancelled: true`) |
 
 > Note: External LLM HTTP calls are tested using mocked HTTP clients only; live calls to an external AI provider have not been verified in this environment. Testcontainers is not configured in `backend/pom.xml`.
 
@@ -168,8 +177,8 @@ npm run build
 | `GET` | `/actuator/health` | Public | Infrastructure health check (details hidden unless `ACTUATOR_HEALTH_DETAILS` is changed) |
 | `POST` | `/api/auth/register` | Public | Registers a `CUSTOMER`, `RESTAURANT`, or `RIDER` account (`ADMIN` rejected with `400`), initializes a `RiderDispatchProfile` for `RIDER`, and returns JWT + persisted `role` |
 | `POST` | `/api/auth/login` | Public | Authenticates user and returns JWT (`accessToken`) |
-| `POST` | `/api/orders` | `CUSTOMER` | Creates an order (`PLACED`, `payment_status=PENDING`). Requires `Idempotency-Key` header. |
-| `GET` | `/api/orders/{id}` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, `ADMIN` | Returns order details (does not include `paymentStatus`) |
+| `POST` | `/api/orders` | `CUSTOMER` | Creates an order (`PLACED`, `payment_status=PENDING`). Requires `Idempotency-Key` header. Response includes `id` & `total` aliases plus `orderId`, `totalAmount`, `status`, `paymentStatus`, and `assignedRiderId`. |
+| `GET` | `/api/orders/{id}` | Owning `CUSTOMER`, owning `RESTAURANT`, assigned `RIDER`, `ADMIN` | Returns order details including `id`/`orderId`, `total`/`totalAmount`, `status`, `paymentStatus`, and `assignedRiderId`. |
 | `POST` | `/api/orders/{id}/status` | `RESTAURANT`, `RIDER` | Transitions order status with optimistic locking (`@Version`) and payment-first enforcement |
 | `POST` | `/api/orders/{id}/dispatch` | Owning `RESTAURANT`, `ADMIN` | Re-publishes `OrderReadyEvent` for an unassigned `READY` order (`202 Accepted`) |
 | `POST` | `/api/orders/{id}/cancel` | Owning `CUSTOMER`, owning `RESTAURANT`, `ADMIN` | Idempotent cancellation (`RIDER` forbidden). Expires `PENDING` offers, releases assigned rider capacity once, and moves `PAID` orders to `REFUND_PENDING` (no automatic refund). |
@@ -353,20 +362,33 @@ Optional request body: `{ "reason": "..." }` (max 500 characters). Identity and 
 ## Environment Variables
 
 All required variables are listed in [.env.example](.env.example). Optional tuned defaults in `backend/src/main/resources/application.yml` include:
-- **Dispatch**: `DISPATCH_SEARCH_RADIUS_KM` (`5.0`), `DISPATCH_MAX_CANDIDATES` (`20`), `DISPATCH_OFFER_EXPIRY_SECONDS` (`30`), `DISPATCH_DEFAULT_RIDER_CAPACITY` (`1`), `DISPATCH_EXPIRY_SWEEP_INTERVAL_MS` (`5000`), `DISPATCH_REDISPATCH_INTERVAL_MS` (`15000`), `DISPATCH_REDISPATCH_COOLDOWN_SECONDS` (`15`), `DISPATCH_REDISPATCH_BATCH_SIZE` (`50`), `DISPATCH_CAPACITY_RELEASE_BATCH_SIZE` (`20`).
+- **Dispatch**: `DISPATCH_SEARCH_RADIUS_KM` (`5.0`), `DISPATCH_MAX_CANDIDATES` (`100`), `DISPATCH_OFFER_EXPIRY_SECONDS` (`30`), `DISPATCH_DEFAULT_RIDER_CAPACITY` (`1`), `DISPATCH_EXPIRY_SWEEP_INTERVAL_MS` (`5000`), `DISPATCH_REDISPATCH_INTERVAL_MS` (`15000`), `DISPATCH_REDISPATCH_COOLDOWN_SECONDS` (`15`), `DISPATCH_REDISPATCH_BATCH_SIZE` (`50`), `DISPATCH_CAPACITY_RELEASE_BATCH_SIZE` (`20`).
 - **Tracking / ETA**: `TRACKING_ETA_ROAD_FACTOR` (`1.3`), `TRACKING_ETA_AVERAGE_SPEED_KMH` (`25.0`), `TRACKING_ETA_PICKUP_BUFFER_MINUTES` (`2`), `TRACKING_ETA_ARRIVAL_THRESHOLD_KM` (`0.1`), `TRACKING_SSE_TIMEOUT_MS` (`1800000`), `TRACKING_HEARTBEAT_INTERVAL_MS` (`15000`), `TRACKING_OFFLINE_CHECK_INTERVAL_MS` (`10000`).
 - **Support**: `SUPPORT_AI_ENABLED` (`false`), `SUPPORT_AI_API_URL`, `SUPPORT_AI_API_KEY`, `SUPPORT_AI_MODEL`, `SUPPORT_AI_TIMEOUT_MS` (`5000`), `SUPPORT_KITCHEN_PREP_DELAY_MINUTES` (`20`), `SUPPORT_DISPATCH_WAIT_DELAY_MINUTES` (`5`), `SUPPORT_PICKUP_DELAY_MINUTES` (`10`), `SUPPORT_DELIVERY_DELAY_MINUTES` (`30`).
 - **Actuator**: `ACTUATOR_HEALTH_DETAILS` (`never`).
 
+## Load & Concurrency Simulation (G2)
+
+Reproducible local load simulator (safety-guarded against running on production):
+
+```powershell
+# Start local Docker services (Postgres, Redis, RabbitMQ) and backend with EVAL_ENABLED=true
+node scripts/simulate-load.mjs --riders 100 --orders 200 --rider-capacity 3
+```
+
+Seeds 100 moving riders (in batches of ≤50 per `POST /api/eval/actors`), creates 200 orders, confirms payment via HMAC-SHA256 webhooks, transitions orders to `READY`, updates rider locations every 5s, accepts offers (including concurrent duplicate-accept probes), and outputs JSON metrics for assignments, duplicates, capacity violations, failed requests, and dispatch latency.
+
+> Note: A passing 200-order local simulation validates dispatch correctness under burst load; it does **not** by itself benchmark 50,000 orders/day production capacity.
+
 ## Deployment Considerations
 
-No live deployment is configured or claimed in this repository. When deploying:
+Production runs at `https://tomato-live-demo.duckdns.org/` (Spring Boot on Amazon Linux 2023 behind Nginx TLS). When deploying updates:
 1. Build artifacts with `mvn -f backend\pom.xml clean package` and `npm run build` in `frontend/`.
-2. Provide production secrets via environment variables or a secret manager: strong `JWT_SECRET` (≥32 bytes), `PAYMENT_WEBHOOK_SECRET`, DB/Redis/RabbitMQ credentials, and exact `CORS_ALLOWED_ORIGINS`.
-3. Explicitly set `EVAL_ENABLED=false` and `ACTUATOR_HEALTH_DETAILS=never`.
+2. Provide production secrets via environment variables or a secret manager: strong `JWT_SECRET` (≥32 bytes), `PAYMENT_WEBHOOK_SECRET` (must match the evaluator-required signing secret when evaluated), DB/Redis/RabbitMQ credentials, and exact `CORS_ALLOWED_ORIGINS=https://tomato-live-demo.duckdns.org`.
+3. Keep `EVAL_ENABLED=false` outside automated evaluator runs (enable temporarily only for evaluation, then disable again) and `ACTUATOR_HEALTH_DETAILS=never`.
 4. Ensure Redis authentication matches `REDIS_PASSWORD` if enabled in production.
 5. Configure reverse proxies (e.g., Nginx) to disable response buffering for `GET /api/orders/{id}/track` (honoring `X-Accel-Buffering: no`) and allow long-lived SSE read timeouts.
-6. Set `VITE_API_BASE_URL` at frontend build time to the deployed backend origin.
+6. Set `VITE_API_BASE_URL` at frontend build time to the deployed backend origin (or leave empty when served behind a same-origin Nginx reverse proxy).
 7. Run the backend as a **single instance** unless `OrderTrackingHub` is replaced/backed by a distributed pub/sub fan-out layer (e.g., Redis Pub/Sub).
 
 ## Known Limitations
@@ -374,9 +396,10 @@ No live deployment is configured or claimed in this repository. When deploying:
 - **Single-instance SSE hub**: `OrderTrackingHub` stores active emitters in process memory; horizontal scaling requires external event fan-out (e.g., Redis Pub/Sub).
 - **In-memory redispatch cooldown**: `lastRedispatchAttemptByOrder` in `DispatchServiceImpl` is stored in a per-JVM `ConcurrentHashMap`; it resets on restart and is not shared across multiple instances (DB locks and partial unique indexes still prevent duplicate offers/assignments).
 - **No automated refund provider integration**: cancelling a `PAID` order sets `payment_status = REFUND_PENDING` only; actual refund execution requires manual or future provider processing.
-- **No TTL on Redis GEO set**: `tomato:riders:locations` members persist after the 60-second `last-seen` key expires until lazily pruned by `findNearbyOnlineRiders()`.
+- **No TTL on Redis GEO set**: `tomato:riders:locations` members persist after the 60-second `last-seen` key expires until lazily pruned by `findNearbyOnlineRiders()`. (Search over-fetches past stale entries so expired riders cannot crowd out online riders.)
 - **No automated admin provisioning**: public registration allows `CUSTOMER`, `RESTAURANT`, and `RIDER` only; local `ADMIN` accounts require manual BCrypt password hashing and database insertion.
 - **No `GET /api/orders` list endpoint or Cancel Order UI button**: the frontend dashboard/orders pages rely on client-side recent-order history and manual UUID lookup, and cancellation is currently exposed only via the REST API.
 - **No live LLM verification**: external LLM integration is disabled by default and covered only by mocked HTTP tests.
-- **No Testcontainers or deployment manifests**: backend tests use Spring Boot slices, Mockito, and in-memory simulation for concurrency tests; no `Dockerfile` or CI workflow is currently configured.
+- **No Testcontainers or CI workflow**: backend tests use Spring Boot slices, Mockito, and in-memory concurrency simulation (Docker Desktop was unavailable during the final audit); no `Dockerfile` or CI workflow is currently configured.
+- **Optional bonus features not implemented**: 2-order route batching, surge-aware assignment, and rate limiting were intentionally deferred to prioritize mandatory requirement stability and deadline safety.
 - **Local `EVAL_ENABLED` warning**: keep `EVAL_ENABLED=false` outside automated evaluator runs (disable it locally when not evaluating).

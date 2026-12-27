@@ -156,7 +156,6 @@ class DispatchServiceImplTest {
     void selectsNearestEligibleOnlineRiderWithCapacityAndCreatesThirtySecondOffer() {
         UUID orderId = UUID.randomUUID();
         Order order = readyOrder(orderId);
-        UUID offlineRider = UUID.randomUUID();
         UUID fullRider = UUID.randomUUID();
         UUID nearestEligible = UUID.randomUUID();
         UUID fartherEligible = UUID.randomUUID();
@@ -169,20 +168,20 @@ class DispatchServiceImplTest {
 
         when(riderLocationService.findNearbyOnlineRiders(RESTAURANT_LAT, RESTAURANT_LON, 5.0, 20))
                 .thenReturn(List.of(
-                        new NearbyRiderResponse(offlineRider, 28.5360, 77.3911, 0.2, clock.instant()),
                         new NearbyRiderResponse(fullRider, 28.5362, 77.3913, 0.4, clock.instant()),
                         new NearbyRiderResponse(nearestEligible, 28.5370, 77.3920, 0.8, clock.instant()),
                         new NearbyRiderResponse(fartherEligible, 28.5450, 77.4000, 1.9, clock.instant())
                 ));
 
-        when(riderLocationService.isRiderOnline(offlineRider)).thenReturn(false);
-        when(riderLocationService.isRiderOnline(fullRider)).thenReturn(true);
-        when(riderLocationService.isRiderOnline(nearestEligible)).thenReturn(true);
-
-        when(profileRepository.findById(fullRider))
-                .thenReturn(Optional.of(new RiderDispatchProfile(fullRider, 1, 1)));
-        when(profileRepository.findById(nearestEligible))
-                .thenReturn(Optional.of(new RiderDispatchProfile(nearestEligible, 1, 0)));
+        when(profileRepository.findAllById(List.of(fullRider, nearestEligible, fartherEligible)))
+                .thenReturn(List.of(
+                        new RiderDispatchProfile(fullRider, 1, 1),
+                        new RiderDispatchProfile(nearestEligible, 1, 0),
+                        new RiderDispatchProfile(fartherEligible, 1, 0)
+                ));
+        when(offerRepository.countPendingOffersByRiderIds(
+                eq(List.of(fullRider, nearestEligible, fartherEligible)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of());
 
         when(offerRepository.saveAndFlush(any(RiderOffer.class))).thenAnswer(invocation -> {
             RiderOffer offer = invocation.getArgument(0);
@@ -191,6 +190,11 @@ class DispatchServiceImplTest {
         });
 
         dispatchService.processOrderReady(readyEvent(order));
+
+        verify(riderLocationService, never()).isRiderOnline(any(UUID.class));
+        verify(profileRepository, org.mockito.Mockito.times(1)).findAllById(any());
+        verify(profileRepository, never()).findById(any(UUID.class));
+        verify(offerRepository, org.mockito.Mockito.times(1)).countPendingOffersByRiderIds(any(), eq(OfferStatus.PENDING), any(LocalDateTime.class));
 
         ArgumentCaptor<RiderOffer> captor = ArgumentCaptor.forClass(RiderOffer.class);
         verify(offerRepository).saveAndFlush(captor.capture());
@@ -238,9 +242,10 @@ class DispatchServiceImplTest {
         when(offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)).thenReturn(false);
         when(riderLocationService.findNearbyOnlineRiders(RESTAURANT_LAT, RESTAURANT_LON, 5.0, 20))
                 .thenReturn(List.of(new NearbyRiderResponse(riderId, 28.5360, 77.3911, 0.2, clock.instant())));
-        when(riderLocationService.isRiderOnline(riderId)).thenReturn(true);
-        when(profileRepository.findById(riderId))
-                .thenReturn(Optional.of(new RiderDispatchProfile(riderId, 1, 0)));
+        when(profileRepository.findAllById(List.of(riderId)))
+                .thenReturn(List.of(new RiderDispatchProfile(riderId, 1, 0)));
+        when(offerRepository.countPendingOffersByRiderIds(eq(List.of(riderId)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of());
         when(offerRepository.saveAndFlush(any(RiderOffer.class)))
                 .thenThrow(new DataIntegrityViolationException("uk_rider_offers_one_pending_per_order"));
 
@@ -552,6 +557,98 @@ class DispatchServiceImplTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void processOrderReadyPrefersNearestRiderWithUnofferedCapacityOverRiderWithPendingOffer() {
+        UUID orderId = UUID.randomUUID();
+        Order order = readyOrder(orderId);
+        UUID nearestRiderWithPending = UUID.randomUUID();
+        UUID secondNearestIdleRider = UUID.randomUUID();
+        Instant now = clock.instant();
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(offerRepository.findByOrderId(orderId)).thenReturn(List.of());
+        when(restaurantLocationRepository.findById(order.getRestaurantId()))
+                .thenReturn(Optional.of(restaurantLocationFor(order)));
+        when(riderLocationService.findNearbyOnlineRiders(
+                RESTAURANT_LAT, RESTAURANT_LON, properties.getSearchRadiusKm(), properties.getMaxCandidates()))
+                .thenReturn(List.of(
+                        new NearbyRiderResponse(nearestRiderWithPending, RESTAURANT_LAT, RESTAURANT_LON, 0.2, now),
+                        new NearbyRiderResponse(secondNearestIdleRider, RESTAURANT_LAT + 0.002, RESTAURANT_LON, 0.5, now)
+                ));
+        when(profileRepository.findAllById(List.of(nearestRiderWithPending, secondNearestIdleRider)))
+                .thenReturn(List.of(
+                        new RiderDispatchProfile(nearestRiderWithPending, 1, 0),
+                        new RiderDispatchProfile(secondNearestIdleRider, 1, 0)
+                ));
+        // secondNearestIdleRider is intentionally omitted from grouped result -> must default to 0 pending offers.
+        when(offerRepository.countPendingOffersByRiderIds(
+                eq(List.of(nearestRiderWithPending, secondNearestIdleRider)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of(pendingCountRow(nearestRiderWithPending, 1L)));
+        when(offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)).thenReturn(false);
+        when(offerRepository.saveAndFlush(any(RiderOffer.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        dispatchService.processOrderReady(readyEvent(order));
+
+        verify(riderLocationService, never()).isRiderOnline(any(UUID.class));
+        verify(offerRepository, never()).countByRiderIdAndStatusAndExpiresAtAfter(any(), any(), any());
+        ArgumentCaptor<RiderOffer> offerCaptor = ArgumentCaptor.forClass(RiderOffer.class);
+        verify(offerRepository).saveAndFlush(offerCaptor.capture());
+        assertEquals(secondNearestIdleRider, offerCaptor.getValue().getRiderId());
+    }
+
+    @Test
+    void processOrderReadyFallsBackToNearestWithAcceptedCapacityWhenAllHavePendingOffers() {
+        UUID orderId = UUID.randomUUID();
+        Order order = readyOrder(orderId);
+        UUID nearestRider = UUID.randomUUID();
+        UUID secondRider = UUID.randomUUID();
+        Instant now = clock.instant();
+
+        when(orderRepository.findByIdForUpdate(orderId)).thenReturn(Optional.of(order));
+        when(offerRepository.findByOrderId(orderId)).thenReturn(List.of());
+        when(restaurantLocationRepository.findById(order.getRestaurantId()))
+                .thenReturn(Optional.of(restaurantLocationFor(order)));
+        when(riderLocationService.findNearbyOnlineRiders(
+                RESTAURANT_LAT, RESTAURANT_LON, properties.getSearchRadiusKm(), properties.getMaxCandidates()))
+                .thenReturn(List.of(
+                        new NearbyRiderResponse(nearestRider, RESTAURANT_LAT, RESTAURANT_LON, 0.2, now),
+                        new NearbyRiderResponse(secondRider, RESTAURANT_LAT + 0.002, RESTAURANT_LON, 0.5, now)
+                ));
+        when(profileRepository.findAllById(List.of(nearestRider, secondRider)))
+                .thenReturn(List.of(
+                        new RiderDispatchProfile(nearestRider, 1, 0),
+                        new RiderDispatchProfile(secondRider, 1, 0)
+                ));
+        when(offerRepository.countPendingOffersByRiderIds(
+                eq(List.of(nearestRider, secondRider)), eq(OfferStatus.PENDING), any(LocalDateTime.class)))
+                .thenReturn(List.of(
+                        pendingCountRow(nearestRider, 1L),
+                        pendingCountRow(secondRider, 1L)
+                ));
+        when(offerRepository.existsByOrderIdAndStatus(orderId, OfferStatus.PENDING)).thenReturn(false);
+        when(offerRepository.saveAndFlush(any(RiderOffer.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        dispatchService.processOrderReady(readyEvent(order));
+
+        ArgumentCaptor<RiderOffer> offerCaptor = ArgumentCaptor.forClass(RiderOffer.class);
+        verify(offerRepository).saveAndFlush(offerCaptor.capture());
+        assertEquals(nearestRider, offerCaptor.getValue().getRiderId());
+    }
+
+    private RiderOfferRepository.RiderPendingOfferCount pendingCountRow(UUID riderId, long count) {
+        return new RiderOfferRepository.RiderPendingOfferCount() {
+            @Override
+            public UUID getRiderId() {
+                return riderId;
+            }
+
+            @Override
+            public long getPendingCount() {
+                return count;
+            }
+        };
     }
 
     @Test
