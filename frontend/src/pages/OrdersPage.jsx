@@ -56,6 +56,9 @@ export default function OrdersPage() {
   const [actionLoading, setActionLoading] = useState(false);
 
   // Customer order creation form state (real POST /api/orders with Idempotency-Key)
+  const [restaurants, setRestaurants] = useState([]);
+  const [restaurantsLoading, setRestaurantsLoading] = useState(false);
+  const [restaurantsError, setRestaurantsError] = useState(null);
   const [restaurantId, setRestaurantId] = useState('');
   const [totalAmount, setTotalAmount] = useState('');
   const [deliveryLocation, setDeliveryLocation] = useState(EMPTY_DELIVERY_LOCATION);
@@ -83,6 +86,9 @@ export default function OrdersPage() {
     setActionLoading(false);
     setActionMessage(null);
     setActionError(null);
+    setRestaurants([]);
+    setRestaurantsLoading(false);
+    setRestaurantsError(null);
     setRestaurantId('');
     setTotalAmount('');
     setDeliveryLocation(EMPTY_DELIVERY_LOCATION);
@@ -92,6 +98,52 @@ export default function OrdersPage() {
       cancelPendingRequests();
     };
   }, [activeUserId, cancelPendingRequests]);
+
+  const loadRestaurants = useCallback(async () => {
+    if (!activeUserId || user?.role !== 'CUSTOMER') {
+      return;
+    }
+    const requestEpoch = requestEpochRef.current;
+    const controller = new AbortController();
+    activeAbortRefs.current.add(controller);
+
+    setRestaurantsLoading(true);
+    setRestaurantsError(null);
+    try {
+      const response = await apiClient.get('/api/restaurants', {
+        signal: controller.signal,
+      });
+      if (requestEpochRef.current !== requestEpoch) {
+        return;
+      }
+      const list = Array.isArray(response?.data) ? response.data : [];
+      setRestaurants(list);
+      setRestaurantId((current) =>
+        current && list.some((item) => item.id === current) ? current : ''
+      );
+    } catch (err) {
+      if (isAbortError(err) || requestEpochRef.current !== requestEpoch) {
+        return;
+      }
+      setRestaurants([]);
+      setRestaurantId('');
+      setRestaurantsError(
+        err?.response?.data?.message ||
+          `Unable to load restaurants (HTTP ${err?.response?.status || 'network error'}).`
+      );
+    } finally {
+      activeAbortRefs.current.delete(controller);
+      if (requestEpochRef.current === requestEpoch) {
+        setRestaurantsLoading(false);
+      }
+    }
+  }, [activeUserId, user?.role]);
+
+  useEffect(() => {
+    if (activeUserId && user?.role === 'CUSTOMER') {
+      void loadRestaurants();
+    }
+  }, [activeUserId, user?.role, loadRestaurants]);
 
   const isAbortError = (err) =>
     err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED';
@@ -242,8 +294,8 @@ export default function OrdersPage() {
     const latNum = deliveryLocation.latitude;
     const lngNum = deliveryLocation.longitude;
 
-    if (!restaurantId.trim()) {
-      setCreateError('Restaurant ID is required.');
+    if (!restaurantId.trim() || !restaurants.some((item) => item.id === restaurantId)) {
+      setCreateError('Please select a restaurant from the list.');
       return;
     }
     if (!Number.isFinite(amountNum) || amountNum <= 0) {
@@ -532,17 +584,53 @@ export default function OrdersPage() {
           <form onSubmit={handleCreateOrder} className="mt-4 grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor="order-restaurant-id" className="block text-xs font-semibold text-slate-700">
-                Restaurant UUID
+                Restaurant
               </label>
-              <input
+              <select
                 id="order-restaurant-id"
-                type="text"
                 required
                 value={restaurantId}
-                onChange={(e) => setRestaurantId(e.target.value)}
-                placeholder="Restaurant UUID"
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100"
-              />
+                onChange={(e) => {
+                  setRestaurantId(e.target.value);
+                  if (createError) {
+                    setCreateError(null);
+                  }
+                }}
+                disabled={creating || restaurantsLoading || restaurants.length === 0}
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-500 focus:outline-none focus:ring-2 focus:ring-red-100 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
+              >
+                {restaurantsLoading ? (
+                  <option value="">Loading restaurants...</option>
+                ) : restaurants.length === 0 ? (
+                  <option value="">No restaurants available</option>
+                ) : (
+                  <>
+                    <option value="">Select a restaurant</option>
+                    {restaurants.map((restaurant) => (
+                      <option key={restaurant.id} value={restaurant.id}>
+                        {restaurant.name}
+                        {restaurant.locationConfigured === false ? ' (pickup location not set)' : ''}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+              {restaurantsError ? (
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-red-700" role="alert">
+                  <span>{restaurantsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadRestaurants()}
+                    className="shrink-0 font-semibold text-red-700 underline hover:text-red-800"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : !restaurantsLoading && restaurants.length === 0 ? (
+                <p className="mt-1.5 text-xs text-slate-500">
+                  No restaurants are currently registered. Ask a restaurant account to register before placing an order.
+                </p>
+              ) : null}
             </div>
             <div>
               <label htmlFor="order-amount" className="block text-xs font-semibold text-slate-700">
@@ -574,14 +662,18 @@ export default function OrdersPage() {
               />
             </div>
             <div className="sm:col-span-2 flex flex-col-reverse items-stretch gap-2 sm:flex-row sm:items-center sm:justify-end">
-              {!deliveryLocation.confirmed ? (
+              {!restaurantId ? (
+                <span className="text-xs text-slate-500">
+                  Select a restaurant and confirm your delivery location to place an order.
+                </span>
+              ) : !deliveryLocation.confirmed ? (
                 <span className="text-xs text-slate-500">
                   Confirm your delivery location above to enable order placement.
                 </span>
               ) : null}
               <button
                 type="submit"
-                disabled={creating || !deliveryLocation.confirmed}
+                disabled={creating || restaurantsLoading || !restaurantId || !deliveryLocation.confirmed}
                 className="rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {creating ? 'Placing Order...' : 'Place Order'}

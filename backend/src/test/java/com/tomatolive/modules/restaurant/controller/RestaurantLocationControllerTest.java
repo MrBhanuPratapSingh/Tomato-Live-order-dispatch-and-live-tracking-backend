@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -15,6 +16,7 @@ import com.tomatolive.common.exception.GlobalExceptionHandler;
 import com.tomatolive.config.CorsConfig;
 import com.tomatolive.config.SecurityConfig;
 import com.tomatolive.modules.restaurant.dto.RestaurantLocationResponse;
+import com.tomatolive.modules.restaurant.dto.RestaurantSummaryResponse;
 import com.tomatolive.modules.restaurant.dto.UpdateRestaurantLocationRequest;
 import com.tomatolive.modules.restaurant.service.RestaurantLocationService;
 import com.tomatolive.security.CustomUserDetails;
@@ -140,6 +142,42 @@ class RestaurantLocationControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"latitude\":28.5355,\"longitude\":77.3910}"))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void customerCanListRestaurantsWithoutSensitiveFields() throws Exception {
+        String token = "customer-token";
+        stubUser(token, "customer@example.com", "ROLE_CUSTOMER");
+        UUID r1 = UUID.randomUUID();
+        UUID r2 = UUID.randomUUID();
+        when(restaurantLocationService.listRestaurants()).thenReturn(List.of(
+                new RestaurantSummaryResponse(r1, "Spice Hub", true, 28.6315, 77.2167),
+                new RestaurantSummaryResponse(r2, "Ramu", false, null, null)
+        ));
+
+        mockMvc.perform(get("/api/restaurants")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(r1.toString()))
+                .andExpect(jsonPath("$[0].name").value("Spice Hub"))
+                .andExpect(jsonPath("$[0].locationConfigured").value(true))
+                .andExpect(jsonPath("$[0].latitude").value(28.6315))
+                .andExpect(jsonPath("$[0].longitude").value(77.2167))
+                .andExpect(jsonPath("$[0].email").doesNotExist())
+                .andExpect(jsonPath("$[0].password").doesNotExist())
+                .andExpect(jsonPath("$[1].id").value(r2.toString()))
+                .andExpect(jsonPath("$[1].name").value("Ramu"))
+                .andExpect(jsonPath("$[1].locationConfigured").value(false));
+    }
+
+    @Test
+    void unauthenticatedListRestaurantsReturnsJsonUnauthorized() throws Exception {
+        mockMvc.perform(get("/api/restaurants"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.error").value("Unauthorized"));
+
+        verifyNoInteractions(restaurantLocationService);
     }
 
     @Test

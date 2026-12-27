@@ -8,7 +8,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.tomatolive.modules.auth.entity.AppUser;
+import com.tomatolive.modules.auth.entity.UserRole;
+import com.tomatolive.modules.auth.repository.AppUserRepository;
 import com.tomatolive.modules.restaurant.dto.RestaurantLocationResponse;
+import com.tomatolive.modules.restaurant.dto.RestaurantSummaryResponse;
 import com.tomatolive.modules.restaurant.dto.UpdateRestaurantLocationRequest;
 import com.tomatolive.modules.restaurant.entity.RestaurantLocation;
 import com.tomatolive.modules.restaurant.repository.RestaurantLocationRepository;
@@ -30,13 +34,16 @@ class RestaurantLocationServiceImplTest {
     @Mock
     private RestaurantLocationRepository repository;
 
+    @Mock
+    private AppUserRepository appUserRepository;
+
     private RestaurantLocationServiceImpl service;
     private UUID restaurantId;
     private CustomUserDetails restaurantPrincipal;
 
     @BeforeEach
     void setUp() {
-        service = new RestaurantLocationServiceImpl(repository);
+        service = new RestaurantLocationServiceImpl(repository, appUserRepository);
         restaurantId = UUID.randomUUID();
         restaurantPrincipal = new CustomUserDetails(
                 restaurantId,
@@ -113,6 +120,41 @@ class RestaurantLocationServiceImplTest {
                 )
         );
         verify(repository, never()).saveAndFlush(any(RestaurantLocation.class));
+    }
+
+    @Test
+    void listsRestaurantsWithOptionalPickupCoordinatesAndNoSensitiveFields() {
+        AppUser withLoc = new AppUser("Spice Hub", "spice@example.com", "secret-hash", UserRole.RESTAURANT);
+        withLoc.setId(restaurantId);
+        UUID secondId = UUID.randomUUID();
+        AppUser withoutLoc = new AppUser("Ramu", "ramu@example.com", "secret-hash", UserRole.RESTAURANT);
+        withoutLoc.setId(secondId);
+
+        when(appUserRepository.findByRoleOrderByNameAscCreatedAtAsc(UserRole.RESTAURANT))
+                .thenReturn(List.of(withoutLoc, withLoc));
+        when(repository.findAll())
+                .thenReturn(List.of(new RestaurantLocation(restaurantId, 28.6315, 77.2167)));
+
+        List<RestaurantSummaryResponse> result = service.listRestaurants();
+
+        assertEquals(2, result.size());
+        assertEquals(secondId, result.get(0).id());
+        assertEquals("Ramu", result.get(0).name());
+        assertEquals(false, result.get(0).locationConfigured());
+        assertEquals(restaurantId, result.get(1).id());
+        assertEquals("Spice Hub", result.get(1).name());
+        assertEquals(true, result.get(1).locationConfigured());
+        assertEquals(28.6315, result.get(1).latitude());
+        assertEquals(77.2167, result.get(1).longitude());
+    }
+
+    @Test
+    void listRestaurantsReturnsEmptyListWhenNoneExist() {
+        when(appUserRepository.findByRoleOrderByNameAscCreatedAtAsc(UserRole.RESTAURANT))
+                .thenReturn(List.of());
+
+        assertEquals(List.of(), service.listRestaurants());
+        verify(repository, never()).findAll();
     }
 
     @Test

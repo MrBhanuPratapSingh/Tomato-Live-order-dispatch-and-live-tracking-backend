@@ -76,6 +76,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/riders/*/offers").hasRole("RIDER")
                         .requestMatchers(HttpMethod.POST, "/api/riders/*/offers/*/accept").hasRole("RIDER")
                         .requestMatchers(HttpMethod.POST, "/api/riders/*/offers/*/reject").hasRole("RIDER")
+                        .requestMatchers(HttpMethod.GET, "/api/restaurants").hasAnyRole("CUSTOMER", "RESTAURANT", "RIDER", "ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/restaurants/*/location").hasRole("RESTAURANT");
                         if (evalEnabled) {
                             auth.requestMatchers(HttpMethod.POST, "/api/eval/actors").permitAll();

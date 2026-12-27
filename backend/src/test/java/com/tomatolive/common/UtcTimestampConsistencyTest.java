@@ -201,7 +201,7 @@ class UtcTimestampConsistencyTest {
                     .thenAnswer(invocation -> invocation.getArgument(0));
 
             RestaurantLocationServiceImpl locationService =
-                    new RestaurantLocationServiceImpl(locationRepo, nonUtcZoneClock);
+                    new RestaurantLocationServiceImpl(locationRepo, mock(AppUserRepository.class), nonUtcZoneClock);
             CustomUserDetails restaurant = new CustomUserDetails(
                     restaurantId, "rest@example.com", "hash", List.of(new SimpleGrantedAuthority("ROLE_RESTAURANT")));
             locationService.upsertLocation(restaurant, restaurantId, new UpdateRestaurantLocationRequest(28.6, 77.2));

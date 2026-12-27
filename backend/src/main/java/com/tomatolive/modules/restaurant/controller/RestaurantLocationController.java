@@ -2,6 +2,7 @@ package com.tomatolive.modules.restaurant.controller;
 
 import com.tomatolive.common.dto.ApiErrorResponse;
 import com.tomatolive.modules.restaurant.dto.RestaurantLocationResponse;
+import com.tomatolive.modules.restaurant.dto.RestaurantSummaryResponse;
 import com.tomatolive.modules.restaurant.dto.UpdateRestaurantLocationRequest;
 import com.tomatolive.modules.restaurant.service.RestaurantLocationService;
 import com.tomatolive.security.CustomUserDetails;
@@ -12,10 +13,12 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -34,6 +37,21 @@ public class RestaurantLocationController {
 
     public RestaurantLocationController(RestaurantLocationService restaurantLocationService) {
         this.restaurantLocationService = restaurantLocationService;
+    }
+
+    @GetMapping
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'RESTAURANT', 'RIDER', 'ADMIN')")
+    @Operation(
+            summary = "List available restaurants",
+            description = "Returns safe read-only restaurant summaries (id, name, locationConfigured, coordinates) "
+                    + "without exposing emails, password hashes, or sensitive account details."
+    )
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Restaurant list returned"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid JWT")
+    })
+    public ResponseEntity<List<RestaurantSummaryResponse>> listRestaurants() {
+        return ResponseEntity.ok(restaurantLocationService.listRestaurants());
     }
 
     @PutMapping("/{id}/location")

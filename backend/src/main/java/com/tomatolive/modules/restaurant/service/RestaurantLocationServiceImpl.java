@@ -1,6 +1,10 @@
 package com.tomatolive.modules.restaurant.service;
 
+import com.tomatolive.modules.auth.entity.AppUser;
+import com.tomatolive.modules.auth.entity.UserRole;
+import com.tomatolive.modules.auth.repository.AppUserRepository;
 import com.tomatolive.modules.restaurant.dto.RestaurantLocationResponse;
+import com.tomatolive.modules.restaurant.dto.RestaurantSummaryResponse;
 import com.tomatolive.modules.restaurant.dto.UpdateRestaurantLocationRequest;
 import com.tomatolive.modules.restaurant.entity.RestaurantLocation;
 import com.tomatolive.modules.restaurant.repository.RestaurantLocationRepository;
@@ -8,6 +12,10 @@ import com.tomatolive.security.CustomUserDetails;
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
@@ -23,19 +31,52 @@ public class RestaurantLocationServiceImpl implements RestaurantLocationService 
     private static final String ROLE_RESTAURANT = "ROLE_RESTAURANT";
 
     private final RestaurantLocationRepository restaurantLocationRepository;
+    private final AppUserRepository appUserRepository;
     private final Clock clock;
 
     @Autowired
-    public RestaurantLocationServiceImpl(RestaurantLocationRepository restaurantLocationRepository) {
-        this(restaurantLocationRepository, Clock.systemUTC());
+    public RestaurantLocationServiceImpl(
+            RestaurantLocationRepository restaurantLocationRepository,
+            AppUserRepository appUserRepository
+    ) {
+        this(restaurantLocationRepository, appUserRepository, Clock.systemUTC());
     }
 
     public RestaurantLocationServiceImpl(
             RestaurantLocationRepository restaurantLocationRepository,
+            AppUserRepository appUserRepository,
             Clock clock
     ) {
         this.restaurantLocationRepository = restaurantLocationRepository;
+        this.appUserRepository = appUserRepository;
         this.clock = clock;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<RestaurantSummaryResponse> listRestaurants() {
+        List<AppUser> restaurants = appUserRepository.findByRoleOrderByNameAscCreatedAtAsc(UserRole.RESTAURANT);
+        if (restaurants.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, RestaurantLocation> locationsByRestaurantId = new HashMap<>();
+        for (RestaurantLocation location : restaurantLocationRepository.findAll()) {
+            if (location != null && location.getRestaurantId() != null) {
+                locationsByRestaurantId.put(location.getRestaurantId(), location);
+            }
+        }
+        List<RestaurantSummaryResponse> summaries = new ArrayList<>(restaurants.size());
+        for (AppUser restaurant : restaurants) {
+            RestaurantLocation location = locationsByRestaurantId.get(restaurant.getId());
+            summaries.add(new RestaurantSummaryResponse(
+                    restaurant.getId(),
+                    restaurant.getName(),
+                    location != null,
+                    location != null ? location.getLatitude() : null,
+                    location != null ? location.getLongitude() : null
+            ));
+        }
+        return summaries;
     }
 
     @Override

@@ -462,6 +462,9 @@ describe('Redesigned dashboard and operations pages', () => {
       if (url === '/api/health') {
         return Promise.resolve({ data: { status: 'UP' } });
       }
+      if (url === '/api/restaurants') {
+        return Promise.resolve({ data: [] });
+      }
       if (url === '/api/orders/order-late-a') {
         lookupSignal = config?.signal;
         return new Promise((resolve) => {
@@ -540,6 +543,16 @@ describe('Redesigned dashboard and operations pages', () => {
   });
 
   it('clears all OrdersPage form and location selector fields when authenticated user changes', async () => {
+    mockApiGet.mockImplementation((url) => {
+      if (url === '/api/restaurants') {
+        return Promise.resolve({
+          data: [
+            { id: 'rest-user-a', name: 'Spice Hub', locationConfigured: true, latitude: 28.63, longitude: 77.21 },
+          ],
+        });
+      }
+      return Promise.resolve({ data: { status: 'UP' } });
+    });
     mockSearchAddresses.mockResolvedValueOnce([
       {
         id: 'addr-a',
@@ -556,8 +569,9 @@ describe('Redesigned dashboard and operations pages', () => {
 
     const view = renderApp('/orders');
 
+    await screen.findByRole('option', { name: 'Spice Hub' });
     fireEvent.change(screen.getByLabelText('Order UUID'), { target: { value: 'order-user-a' } });
-    fireEvent.change(screen.getByLabelText('Restaurant UUID'), { target: { value: 'rest-user-a' } });
+    fireEvent.change(screen.getByLabelText('Restaurant'), { target: { value: 'rest-user-a' } });
     fireEvent.change(screen.getByLabelText('Total Amount'), { target: { value: '350.50' } });
     fireEvent.change(screen.getByLabelText('Search Delivery Address'), {
       target: { value: 'Private Road' },
@@ -566,7 +580,7 @@ describe('Redesigned dashboard and operations pages', () => {
     fireEvent.click(await screen.findByRole('option', { name: /Private Road 42, New Delhi/i }));
 
     expect(screen.getByLabelText('Order UUID').value).toBe('order-user-a');
-    expect(screen.getByLabelText('Restaurant UUID').value).toBe('rest-user-a');
+    expect(screen.getByLabelText('Restaurant').value).toBe('rest-user-a');
     expect(screen.getByLabelText('Total Amount').value).toBe('350.50');
     expect(screen.getByLabelText('Delivery Address').value).toBe('Private Road 42, New Delhi');
     expect(screen.getByTestId('selected-coordinates')).toHaveTextContent('28.631500, 77.216700');
@@ -589,7 +603,7 @@ describe('Redesigned dashboard and operations pages', () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText('Order UUID').value).toBe('');
-      expect(screen.getByLabelText('Restaurant UUID').value).toBe('');
+      expect(screen.getByLabelText('Restaurant').value).toBe('');
       expect(screen.getByLabelText('Total Amount').value).toBe('');
       expect(screen.getByLabelText('Search Delivery Address').value).toBe('');
       expect(screen.getByLabelText('Delivery Address').value).toBe('');
@@ -597,7 +611,46 @@ describe('Redesigned dashboard and operations pages', () => {
     });
   });
 
+  it('shows empty and error/retry states for restaurant selector', async () => {
+    let attempts = 0;
+    mockApiGet.mockImplementation((url) => {
+      if (url === '/api/restaurants') {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject({ response: { status: 503, data: { message: 'Service unavailable' } } });
+        }
+        return Promise.resolve({ data: [] });
+      }
+      return Promise.resolve({ data: { status: 'UP' } });
+    });
+    mockUseAuth.mockReturnValue({
+      isAuthenticated: true,
+      user: { userId: 'cust-1', email: 'c@example.com', role: 'CUSTOMER' },
+      logout: vi.fn(),
+    });
+
+    renderApp('/orders');
+
+    expect(await screen.findByText('Service unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Place Order' })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText(/No restaurants are currently registered/i)).toBeInTheDocument();
+    expect(screen.getByLabelText('Restaurant')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Place Order' })).toBeDisabled();
+  });
+
   it('requires confirmed delivery location and posts exact POST /api/orders payload with Idempotency-Key', async () => {
+    mockApiGet.mockImplementation((url) => {
+      if (url === '/api/restaurants') {
+        return Promise.resolve({
+          data: [
+            { id: 'rest-123', name: 'Ramu', locationConfigured: false, latitude: null, longitude: null },
+          ],
+        });
+      }
+      return Promise.resolve({ data: { status: 'UP' } });
+    });
     mockSearchAddresses.mockResolvedValueOnce([
       {
         id: 'cp-1',
@@ -631,7 +684,8 @@ describe('Redesigned dashboard and operations pages', () => {
     expect(screen.queryByLabelText('Delivery Longitude')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Place Order' })).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText('Restaurant UUID'), { target: { value: 'rest-123' } });
+    await screen.findByRole('option', { name: /Ramu/i });
+    fireEvent.change(screen.getByLabelText('Restaurant'), { target: { value: 'rest-123' } });
     fireEvent.change(screen.getByLabelText('Total Amount'), { target: { value: '425.50' } });
 
     fireEvent.change(screen.getByLabelText('Search Delivery Address'), {
